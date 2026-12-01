@@ -26,7 +26,11 @@ class _GatedLog implements ActivityLogRepository {
   }
 
   @override
-  Future<List<ActivityEvent>> recent({int limit = 500, DateTime? since}) async =>
+  Future<List<ActivityEvent>> recent({
+    int limit = 500,
+    DateTime? since,
+    Set<ActivityAction>? actions,
+  }) async =>
       List.of(written);
 }
 
@@ -45,7 +49,11 @@ class _SlowFirstLog implements ActivityLogRepository {
   }
 
   @override
-  Future<List<ActivityEvent>> recent({int limit = 500, DateTime? since}) async =>
+  Future<List<ActivityEvent>> recent({
+    int limit = 500,
+    DateTime? since,
+    Set<ActivityAction>? actions,
+  }) async =>
       const [];
 }
 
@@ -401,6 +409,10 @@ class _FlakyLog implements ActivityLogRepository {
   }
 
   @override
-  Future<List<ActivityEvent>> recent({int limit = 500, DateTime? since}) async =>
+  Future<List<ActivityEvent>> recent({
+    int limit = 500,
+    DateTime? since,
+    Set<ActivityAction>? actions,
+  }) async =>
       const [];
 }

@@ -17,7 +17,11 @@ class _BrokenLog implements ActivityLogRepository {
   Future<void> append(ActivityEvent event) async => throw Exception('no table');
 
   @override
-  Future<List<ActivityEvent>> recent({int limit = 500, DateTime? since}) async =>
+  Future<List<ActivityEvent>> recent({
+    int limit = 500,
+    DateTime? since,
+    Set<ActivityAction>? actions,
+  }) async =>
       throw Exception('no table');
 }
 

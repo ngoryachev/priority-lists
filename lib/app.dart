@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'data/repositories/in_memory_activity_filter_repository.dart';
 import 'data/services/auth_service.dart';
+import 'domain/repositories/activity_filter_repository.dart';
 import 'domain/repositories/card_page_repository.dart';
 import 'domain/repositories/last_node_repository.dart';
 import 'domain/repositories/priority_node_repository.dart';
@@ -23,12 +25,17 @@ class PriorityListsApp extends StatelessWidget {
   /// page only for the lifetime of the process.
   final CardPageRepository? cardPageRepository;
 
+  /// Where the history screen's type filter is kept. Optional: without it the
+  /// filter is forgotten when the app closes.
+  final ActivityFilterRepository? activityFilterRepository;
+
   const PriorityListsApp({
     super.key,
     required this.localRepository,
     required this.authService,
     this.lastNodeRepository,
     this.cardPageRepository,
+    this.activityFilterRepository,
   });
 
   @override
@@ -53,6 +60,12 @@ class PriorityListsApp extends StatelessWidget {
         // survives leaving its level and coming back.
         Provider<CardPageViewModel>(
           create: (_) => CardPageViewModel(repository: cardPageRepository),
+        ),
+        // Device-local and independent of who is signed in; the history route
+        // carries it across the Navigator next to the log repository.
+        Provider<ActivityFilterRepository>(
+          create: (_) =>
+              activityFilterRepository ?? InMemoryActivityFilterRepository(),
         ),
         Provider<AuthService>.value(value: authService),
       ],

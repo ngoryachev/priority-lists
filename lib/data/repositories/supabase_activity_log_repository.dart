@@ -30,10 +30,22 @@ class SupabaseActivityLogRepository implements ActivityLogRepository {
   }
 
   @override
-  Future<List<ActivityEvent>> recent({int limit = 500, DateTime? since}) async {
+  Future<List<ActivityEvent>> recent({
+    int limit = 500,
+    DateTime? since,
+    Set<ActivityAction>? actions,
+  }) async {
+    // Nothing can match, and an empty IN is not worth a round trip.
+    if (actions != null && actions.isEmpty) return [];
     var query = _client.from(table).select().eq('user_id', _userId);
     if (since != null) {
       query = query.gte('happened_at', since.toUtc().toIso8601String());
+    }
+    // Filtered on the stored name before the limit, so hidden kinds never use
+    // up the page. Without a filter no IN is sent, which keeps rows whose
+    // action this build does not know (read back as "Edited").
+    if (isActionFilter(actions)) {
+      query = query.inFilter('action', [for (final a in actions!) a.name]);
     }
     final rows = await query.order('happened_at', ascending: false).limit(limit);
     return rows.map(_toEntity).toList();
