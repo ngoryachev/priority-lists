@@ -70,13 +70,24 @@ class _RoleSelectorBarState extends State<RoleSelectorBar> {
 
   GlobalKey _keyFor(String id) => _chipKeys.putIfAbsent(id, GlobalKey.new);
 
-  /// Where the finger is now, and where it was when the current chip drag
-  /// started. A drag that ends where it began is a long-press released in
-  /// place, which opens the menu. Read off a [Listener] rather than the drag's
-  /// own updates: those are restricted to the horizontal axis, and a finger
-  /// that wandered down off the bar has still moved.
+  /// Where the finger is now, where it was when the current chip drag started,
+  /// and whether it has strayed past the touch slop from there at any point
+  /// since. A drag whose finger never left the slop is a long-press released
+  /// in place, which opens the menu; one that went out and came back is an
+  /// abandoned drag, which does nothing. Read off a [Listener] rather than the
+  /// drag's own updates: those are restricted to the horizontal axis, and a
+  /// finger that wandered down off the bar has still moved.
   Offset? _pointerAt;
   Offset? _dragStartedAt;
+  bool _dragLeftSlop = false;
+
+  void _trackPointer(PointerEvent event) {
+    _pointerAt = event.position;
+    final start = _dragStartedAt;
+    if (start != null && (event.position - start).distance > kTouchSlop) {
+      _dragLeftSlop = true;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -103,9 +114,9 @@ class _RoleSelectorBarState extends State<RoleSelectorBar> {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: Listener(
-          onPointerDown: (event) => _pointerAt = event.position,
-          onPointerMove: (event) => _pointerAt = event.position,
-          onPointerUp: (event) => _pointerAt = event.position,
+          onPointerDown: _trackPointer,
+          onPointerMove: _trackPointer,
+          onPointerUp: _trackPointer,
           child: Row(
             children: [
               for (var i = 0; i < roles.length; i++)
@@ -169,16 +180,16 @@ class _RoleSelectorBarState extends State<RoleSelectorBar> {
         return LongPressDraggable<String>(
           data: role.id,
           axis: Axis.horizontal,
-          onDragStarted: () => _dragStartedAt = _pointerAt,
+          onDragStarted: () {
+            _dragStartedAt = _pointerAt;
+            _dragLeftSlop = false;
+          },
           onDragEnd: (details) {
-            final start = _dragStartedAt;
-            final end = _pointerAt;
+            final leftSlop = _dragLeftSlop;
             _dragStartedAt = null;
-            if (details.wasAccepted || !mounted) return;
-            final moved = start == null || end == null
-                ? 0.0
-                : (end - start).distance;
-            if (moved <= kTouchSlop) _openMenu(vm, roles, index);
+            _dragLeftSlop = false;
+            if (details.wasAccepted || leftSlop || !mounted) return;
+            _openMenu(vm, roles, index);
           },
           feedback: Material(
             color: Colors.transparent,

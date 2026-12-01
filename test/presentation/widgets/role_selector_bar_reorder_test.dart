@@ -183,6 +183,8 @@ void main() {
 
       expect(chipOrder(tester), ['work', 'home', 'rest']);
       expect(await storedPositions(repository), before);
+      // An abandoned drag is not a press in place: no menu either.
+      expect(find.text('Rename / change colour'), findsNothing);
     });
   });
 
