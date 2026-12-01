@@ -10,9 +10,17 @@ class InMemoryActivityLogRepository implements ActivityLogRepository {
   Future<void> append(ActivityEvent event) async => _events.add(event);
 
   @override
-  Future<List<ActivityEvent>> recent({int limit = 500, DateTime? since}) async {
+  Future<List<ActivityEvent>> recent({
+    int limit = 500,
+    DateTime? since,
+    Set<ActivityAction>? actions,
+  }) async {
+    if (actions != null && actions.isEmpty) return [];
+    final filtered = isActionFilter(actions);
+    // The action filter runs before the limit, as the server's would.
     final matching = _events
         .where((event) => since == null || !event.at.isBefore(since))
+        .where((event) => !filtered || actions!.contains(event.action))
         .toList()
       ..sort((a, b) => b.at.compareTo(a.at));
     return matching.take(limit).toList();

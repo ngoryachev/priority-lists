@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:priority_lists/data/repositories/in_memory_activity_filter_repository.dart';
 import 'package:priority_lists/data/repositories/in_memory_activity_log_repository.dart';
 import 'package:priority_lists/data/repositories/in_memory_priority_node_repository.dart';
 import 'package:priority_lists/data/services/activity_logger.dart';
 import 'package:priority_lists/domain/models/activity_event.dart';
 import 'package:priority_lists/domain/models/priority.dart';
+import 'package:priority_lists/domain/repositories/activity_filter_repository.dart';
 import 'package:priority_lists/domain/repositories/activity_log_repository.dart';
 import 'package:priority_lists/domain/repositories/priority_node_repository.dart';
 import 'package:priority_lists/presentation/screens/activity_log_screen.dart';
@@ -38,10 +40,14 @@ DateTime todayAt(int hour) {
   return DateTime(now.year, now.month, now.day, hour);
 }
 
-Widget screen(ActivityLogRepository log) {
+Widget screen(ActivityLogRepository log, {ActivityFilterRepository? filter}) {
   return MaterialApp(
-    home: Provider<ActivityLogRepository>.value(
-      value: log,
+    home: MultiProvider(
+      providers: [
+        Provider<ActivityLogRepository>.value(value: log),
+        if (filter != null)
+          Provider<ActivityFilterRepository>.value(value: filter),
+      ],
       child: const ActivityLogScreen(),
     ),
   );
@@ -448,6 +454,185 @@ ${ActivityDay.formatDay(todayAt(9))} — 1 change
     expect(find.text('Last night'), findsNothing);
   });
 
+  group('type filter', () {
+    Future<InMemoryActivityLogRepository> mixedLog() async {
+      final log = InMemoryActivityLogRepository();
+      await log.append(event('1', todayAt(9), title: 'Added thing'));
+      await log.append(event('2', todayAt(10),
+          action: ActivityAction.prioritized, title: 'Bumped thing'));
+      await log.append(event('3', todayAt(11),
+          action: ActivityAction.prioritized, title: 'Bumped again'));
+      await log.append(event('4', todayAt(12),
+          action: ActivityAction.deleted, title: 'Gone thing'));
+      return log;
+    }
+
+    Finder filterCheckbox(String label) =>
+        find.widgetWithText(CheckboxListTile, label);
+
+    Future<void> hideInDialog(WidgetTester tester, List<String> labels) async {
+      await tester.tap(find.byTooltip(RegExp('^Filter')));
+      await tester.pumpAndSettle();
+      for (final label in labels) {
+        await tester.tap(filterCheckbox(label));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the button is there and shows no filter to begin with',
+        (tester) async {
+      await tester.pumpWidget(screen(await mixedLog()));
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.filter_alt_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.filter_alt), findsNothing);
+      expect(find.byTooltip('Filter by type'), findsOneWidget);
+    });
+
+    testWidgets('unticking a type hides its rows and the dialog stays open',
+        (tester) async {
+      await tester.pumpWidget(screen(await mixedLog()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.filter_alt_outlined));
+      await tester.pumpAndSettle();
+      expect(find.text('Show types'), findsOneWidget);
+      for (final action in ActivityAction.values) {
+        expect(filterCheckbox(action.label), findsOneWidget);
+      }
+
+      await tester.tap(filterCheckbox('Re-prioritised'));
+      await tester.pumpAndSettle();
+
+      // Still open, so another type can be switched in the same go.
+      expect(find.text('Show types'), findsOneWidget);
+      expect(
+        tester
+            .widget<CheckboxListTile>(filterCheckbox('Re-prioritised'))
+            .value,
+        isFalse,
+      );
+
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Bumped thing'), findsNothing);
+      expect(find.text('Bumped again'), findsNothing);
+      expect(find.text('Added thing'), findsOneWidget);
+      expect(find.text('Gone thing'), findsOneWidget);
+      expect(find.text('Today · 2 changes'), findsOneWidget);
+    });
+
+    testWidgets('the indicator comes on with a filter and goes with Show all',
+        (tester) async {
+      await tester.pumpWidget(screen(await mixedLog()));
+      await tester.pumpAndSettle();
+
+      await hideInDialog(tester, ['Re-prioritised']);
+
+      expect(find.byIcon(Icons.filter_alt), findsOneWidget);
+      expect(find.byIcon(Icons.filter_alt_outlined), findsNothing);
+      expect(find.byTooltip('Filter on: 1 type hidden'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.filter_alt));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Show all'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.filter_alt_outlined), findsOneWidget);
+      expect(find.byTooltip('Filter by type'), findsOneWidget);
+      expect(find.text('Bumped thing'), findsOneWidget);
+      expect(find.text('Today · 4 changes'), findsOneWidget);
+    });
+
+    testWidgets('the copy takes only what the filter leaves', (tester) async {
+      await tester.pumpWidget(screen(await mixedLog()));
+      await tester.pumpAndSettle();
+
+      await hideInDialog(tester, ['Re-prioritised']);
+      await tester.tap(find.byIcon(Icons.copy_all));
+      await tester.pumpAndSettle();
+
+      final text = clipboard.single.arguments['text'] as String;
+      expect(text, contains('2 changes'));
+      expect(text, contains('Added: "Added thing"'));
+      expect(text, contains('Deleted: "Gone thing"'));
+      expect(text, isNot(contains('Re-prioritised')));
+    });
+
+    testWidgets('hiding every type shows the filter-aware empty state',
+        (tester) async {
+      await tester.pumpWidget(screen(await mixedLog()));
+      await tester.pumpAndSettle();
+
+      await hideInDialog(
+          tester, [for (final action in ActivityAction.values) action.label]);
+
+      expect(find.textContaining('Nothing matches the filter'), findsOneWidget);
+      expect(find.textContaining('Nothing recorded'), findsNothing);
+      expect(find.textContaining('Could not load'), findsNothing);
+
+      // Its own Show all brings the rows back.
+      await tester.tap(find.widgetWithText(TextButton, 'Show all'));
+      await tester.pumpAndSettle();
+      expect(find.text('Today · 4 changes'), findsOneWidget);
+    });
+
+    testWidgets('the filter is the same after reopening the screen',
+        (tester) async {
+      final log = await mixedLog();
+      final filter = InMemoryActivityFilterRepository();
+
+      await tester.pumpWidget(screen(log, filter: filter));
+      await tester.pumpAndSettle();
+      await hideInDialog(tester, ['Re-prioritised']);
+
+      // A fresh screen, as after leaving History and coming back.
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(screen(log, filter: filter));
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.filter_alt), findsOneWidget);
+      expect(find.text('Bumped thing'), findsNothing);
+      expect(find.text('Added thing'), findsOneWidget);
+    });
+
+    testWidgets('the route carries the filter storage across the Navigator',
+        (tester) async {
+      final log = await mixedLog();
+      final filter =
+          InMemoryActivityFilterRepository({ActivityAction.prioritized});
+
+      // Provided below the Navigator, like the providers created after
+      // sign-in: the pushed page only sees what the route carries over.
+      await tester.pumpWidget(MaterialApp(
+        home: MultiProvider(
+          providers: [
+            Provider<ActivityLogRepository>.value(value: log),
+            Provider<ActivityFilterRepository>.value(value: filter),
+          ],
+          child: Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  Navigator.of(context).push(ActivityLogScreen.route(context)),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.filter_alt), findsOneWidget);
+      expect(find.text('Bumped thing'), findsNothing);
+      expect(find.text('Gone thing'), findsOneWidget);
+    });
+  });
+
   testWidgets('shows the failure instead of an empty log', (tester) async {
     await tester.pumpWidget(screen(_BrokenLog()));
     await tester.pumpAndSettle();
@@ -521,6 +706,10 @@ class _BrokenLog implements ActivityLogRepository {
   Future<void> append(ActivityEvent event) async => throw Exception('no table');
 
   @override
-  Future<List<ActivityEvent>> recent({int limit = 500, DateTime? since}) async =>
+  Future<List<ActivityEvent>> recent({
+    int limit = 500,
+    DateTime? since,
+    Set<ActivityAction>? actions,
+  }) async =>
       throw Exception('no table');
 }

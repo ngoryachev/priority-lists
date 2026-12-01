@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/services/clipboard_service.dart';
 import '../../domain/models/activity_event.dart';
+import '../../domain/repositories/activity_filter_repository.dart';
 import '../../domain/repositories/activity_log_repository.dart';
 import '../view_models/activity_log_view_model.dart';
 import '../widgets/centered_body.dart';
@@ -19,12 +20,19 @@ class ActivityLogScreen extends StatefulWidget {
 
   /// Route that carries the log repository across the [Navigator], which sits
   /// above the providers created after sign-in — exactly like `NodeScreen.route`.
+  /// The filter storage travels along when there is one, so the route works
+  /// the same whichever side of the [Navigator] it was provided on.
   static Route<void> route(BuildContext context) {
     final repository = context.read<ActivityLogRepository>();
+    final filter = context.read<ActivityFilterRepository?>();
     return MaterialPageRoute<void>(
       settings: const RouteSettings(name: '/history'),
-      builder: (_) => Provider<ActivityLogRepository>.value(
-        value: repository,
+      builder: (_) => MultiProvider(
+        providers: [
+          Provider<ActivityLogRepository>.value(value: repository),
+          if (filter != null)
+            Provider<ActivityFilterRepository>.value(value: filter),
+        ],
         child: const ActivityLogScreen(),
       ),
     );
@@ -42,7 +50,10 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
   @override
   void initState() {
     super.initState();
-    _vm = ActivityLogViewModel(context.read<ActivityLogRepository>());
+    _vm = ActivityLogViewModel(
+      context.read<ActivityLogRepository>(),
+      filterRepository: context.read<ActivityFilterRepository?>(),
+    );
     _vm.load();
   }
 
@@ -73,6 +84,15 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
                       child: Text(days == 1 ? 'Today' : 'Last $days days'),
                     ),
                 ],
+              ),
+              IconButton(
+                icon: Icon(
+                  vm.isFiltered ? Icons.filter_alt : Icons.filter_alt_outlined,
+                ),
+                tooltip: vm.isFiltered
+                    ? 'Filter on: ${_types(vm.hiddenActions.length)} hidden'
+                    : 'Filter by type',
+                onPressed: () => _showFilter(vm),
               ),
               IconButton(
                 icon: const Icon(Icons.copy_all),
@@ -118,6 +138,28 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
         ),
       );
     }
+    if (vm.days.isEmpty && vm.isFiltered) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Nothing matches the filter in this period.\n'
+                'Some types are hidden — use the filter button or Show all.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: vm.showAllActions,
+                child: const Text('Show all'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (vm.days.isEmpty) {
       return const Center(
         child: Padding(
@@ -138,6 +180,49 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
         day: vm.days[index],
         vm: vm,
         onCopy: () => _copyDay(vm, vm.days[index]),
+      ),
+    );
+  }
+
+  /// The type filter: one checkbox per kind of event. Each toggle applies at
+  /// once and the dialog stays open, so several kinds can be switched in a go.
+  Future<void> _showFilter(ActivityLogViewModel vm) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) => ListenableBuilder(
+        listenable: vm,
+        builder: (context, _) => AlertDialog(
+          title: const Text('Show types'),
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+          content: SizedBox(
+            width: 320,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final action in ActivityAction.values)
+                    CheckboxListTile(
+                      value: vm.isActionVisible(action),
+                      title: Text(action.label),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      onChanged: (visible) =>
+                          vm.setActionVisible(action, visible ?? false),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: vm.isFiltered ? vm.showAllActions : null,
+              child: const Text('Show all'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -224,6 +309,8 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
 }
 
 String _changes(int count) => '$count change${count == 1 ? '' : 's'}';
+
+String _types(int count) => '$count type${count == 1 ? '' : 's'}';
 
 /// `Today` / `Yesterday` / `2026-10-04`, whichever the day deserves.
 String _dayLabel(DateTime day) {
