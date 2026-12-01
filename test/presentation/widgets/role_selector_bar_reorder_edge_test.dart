@@ -142,4 +142,81 @@ void main() {
     expect(stored['work']!.priority, Priority.critical);
     expect(stored['home']!.unfocused, isFalse);
   });
+
+  testWidgets(
+      'a finger that wanders off the bar vertically and comes back is an '
+      'abandoned drag too: no menu', (tester) async {
+    final (repository, vm) = await seeded(threeRoles());
+    await tester.pumpWidget(wrap(vm));
+    await tester.pumpAndSettle();
+    final before = await storedPositions(repository);
+
+    final start = tester.getCenter(chipOf('home').first);
+    final gesture = await tester.startGesture(start);
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+    for (var dy = 10.0; dy <= 80; dy += 10) {
+      await gesture.moveTo(start + Offset(0, dy));
+      await tester.pump();
+    }
+    for (var dy = 70.0; dy >= 0; dy -= 10) {
+      await gesture.moveTo(start + Offset(0, dy));
+      await tester.pump();
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(chipOrder(tester), ['work', 'home', 'rest']);
+    expect(await storedPositions(repository), before);
+    expect(find.text('Rename / change colour'), findsNothing);
+  });
+
+  testWidgets(
+      'after an abandoned drag, the next long-press in place opens the menu',
+      (tester) async {
+    final (_, vm) = await seeded(threeRoles());
+    await tester.pumpWidget(wrap(vm));
+    await tester.pumpAndSettle();
+
+    final start = tester.getCenter(chipOf('home').first);
+    final gesture = await tester.startGesture(start);
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+    for (var dx = 10.0; dx <= 100; dx += 10) {
+      await gesture.moveTo(start + Offset(dx, 0));
+      await tester.pump();
+    }
+    await gesture.moveTo(start);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Rename / change colour'), findsNothing);
+
+    await tester.longPress(chipOf('home'));
+    await tester.pumpAndSettle();
+    expect(find.text('Rename / change colour'), findsOneWidget);
+  });
+
+  testWidgets(
+      'a finger that drifts inside the slop before the long-press fires, then '
+      'holds still, still opens the menu', (tester) async {
+    final (repository, vm) = await seeded(threeRoles());
+    await tester.pumpWidget(wrap(vm));
+    await tester.pumpAndSettle();
+    final before = await storedPositions(repository);
+
+    final start = tester.getCenter(chipOf('home').first);
+    final gesture = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 200));
+    await gesture.moveTo(start + const Offset(kTouchSlop - 4, 0));
+    await tester.pump(kLongPressTimeout);
+    // Small wobble back past the origin, still within the slop of the point
+    // where the drag actually started.
+    await gesture.moveTo(start + const Offset(kTouchSlop / 2, 0));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(chipOrder(tester), ['work', 'home', 'rest']);
+    expect(await storedPositions(repository), before);
+    expect(find.text('Rename / change colour'), findsOneWidget);
+  });
 }
