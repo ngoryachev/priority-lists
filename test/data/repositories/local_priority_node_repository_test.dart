@@ -116,6 +116,54 @@ void main() {
       expect(stored.position, 1);
     });
 
+    test('the focus flag survives a save and a read back', () async {
+      await repository.saveNode(
+        node('root').copyWith(unfocused: true, position: 4),
+      );
+      await repository.saveNode(node('plain'));
+
+      final byId = {
+        for (final n in await repository.getAllNodes()) n.id: n,
+      };
+      expect(byId['root']!.unfocused, isTrue);
+      expect(byId['root']!.position, 4);
+      expect(byId['plain']!.unfocused, isFalse);
+
+      await repository.saveNode(byId['root']!.copyWith(unfocused: false));
+      expect(
+        (await repository.getAllNodes()).firstWhere((n) => n.id == 'root')
+            .unfocused,
+        isFalse,
+      );
+    });
+
+    test('a stored file written without the unfocused key loads as in focus',
+        () async {
+      await File(filePath).writeAsString(
+        jsonEncode({
+          'nodes': [
+            {
+              'id': 'root',
+              'parentId': null,
+              'title': 'Root',
+              'description': '',
+              'priority': 2,
+              'position': 1,
+              'colorValue': null,
+              'mark': null,
+              'createdAt': '2026-01-01T00:00:00.000',
+              'updatedAt': '2026-01-01T00:00:00.000',
+            },
+          ],
+        }),
+      );
+
+      final stored = (await repository.getAllNodes()).single;
+      expect(stored.unfocused, isFalse);
+      expect(stored.priority, Priority.high);
+      expect(stored.position, 1);
+    });
+
     test('saveNodes upserts a whole batch', () async {
       await repository.saveNodes([
         node('root'),

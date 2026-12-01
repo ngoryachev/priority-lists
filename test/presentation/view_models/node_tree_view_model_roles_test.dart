@@ -41,6 +41,35 @@ class _FailingRepository implements PriorityNodeRepository {
   }
 }
 
+/// Storage that counts the writes it is asked for.
+class _CountingRepository implements PriorityNodeRepository {
+  final PriorityNodeRepository inner;
+  final List<List<String>> batches = [];
+  final List<String> singles = [];
+
+  _CountingRepository(this.inner);
+
+  int get writes => batches.length + singles.length;
+
+  @override
+  Future<List<PriorityNode>> getAllNodes() => inner.getAllNodes();
+
+  @override
+  Future<void> saveNode(PriorityNode node) {
+    singles.add(node.id);
+    return inner.saveNode(node);
+  }
+
+  @override
+  Future<void> saveNodes(List<PriorityNode> nodes) {
+    batches.add([for (final n in nodes) n.id]);
+    return inner.saveNodes(nodes);
+  }
+
+  @override
+  Future<void> deleteNode(String id) => inner.deleteNode(id);
+}
+
 /// The roles are the tree's top-level nodes: exactly one of them is red, that
 /// one is the active role, and switching between them is a plain priority
 /// write. This suite covers what that costs the level they live on.
@@ -217,6 +246,210 @@ void main() {
         guarded.rolesInChipOrder.map((n) => n.id),
         ['work', 'home', 'rest'],
       );
+    });
+  });
+
+  group('reorderRole', () {
+    late _CountingRepository counting;
+    late InMemoryActivityLogRepository log;
+    late ActivityLogger logger;
+
+    /// Four roles in chip order, through a counting repository and a logger.
+    Future<void> seedFour() async {
+      await repository.saveNodes([
+        role('work', Priority.critical),
+        role('home', Priority.high, position: 1),
+        role('rest', Priority.medium, position: 2),
+        role('play', Priority.low, position: 3),
+      ]);
+      counting = _CountingRepository(repository);
+      log = InMemoryActivityLogRepository();
+      logger = ActivityLogger(log);
+      vm = NodeTreeViewModel(counting, logger: logger);
+      await vm.load();
+    }
+
+    test('puts the role at the index and renumbers in one batch', () async {
+      await seedFour();
+
+      expect(await vm.reorderRole(id: 'work', newIndex: 2), isTrue);
+
+      expect(chipOrder(), ['home', 'rest', 'work', 'play']);
+      expect(counting.batches, hasLength(1));
+      expect(counting.singles, isEmpty);
+      // Only the roles whose position actually changed went out.
+      expect(counting.batches.single.toSet(), {'work', 'home', 'rest'});
+      final stored = {
+        for (final node in await repository.getAllNodes()) node.id: node,
+      };
+      expect(
+        [for (final id in ['home', 'rest', 'work', 'play']) stored[id]!.position],
+        [0, 1, 2, 3],
+      );
+      // Reordering is not switching.
+      expect(vm.activeRole!.id, 'work');
+      expect(stored['work']!.priority, Priority.critical);
+    });
+
+    test('logs the move with the ranks the user saw', () async {
+      await seedFour();
+
+      await vm.reorderRole(id: 'play', newIndex: 0);
+      await logger.idle;
+      final events = await log.recent();
+
+      expect(events, hasLength(1));
+      expect(events.single.nodeTitle, 'play');
+      expect(chipOrder(), ['play', 'work', 'home', 'rest']);
+    });
+
+    test('a drop at the same index writes and logs nothing', () async {
+      await seedFour();
+      final before = vm.tree.nodes.map((n) => n.updatedAt).toList();
+
+      expect(await vm.reorderRole(id: 'home', newIndex: 1), isTrue);
+      await logger.idle;
+
+      expect(counting.writes, 0);
+      expect(await log.recent(), isEmpty);
+      expect(vm.tree.nodes.map((n) => n.updatedAt), before);
+    });
+
+    test('an unknown role or an index outside the row is refused', () async {
+      await seedFour();
+
+      expect(await vm.reorderRole(id: 'nope', newIndex: 0), isFalse);
+      expect(await vm.reorderRole(id: 'work', newIndex: -1), isFalse);
+      expect(await vm.reorderRole(id: 'work', newIndex: 4), isFalse);
+
+      expect(counting.writes, 0);
+      expect(chipOrder(), ['work', 'home', 'rest', 'play']);
+    });
+
+    test('a child node is not a role and cannot be reordered here', () async {
+      await seedFour();
+      await repository.saveNode(role('task', Priority.low, parentId: 'work'));
+      await vm.load();
+
+      expect(await vm.reorderRole(id: 'task', newIndex: 0), isFalse);
+    });
+
+    test('the new order survives a fresh load', () async {
+      await seedFour();
+      await vm.reorderRole(id: 'rest', newIndex: 0);
+
+      final fresh = NodeTreeViewModel(repository);
+      await fresh.load();
+
+      expect(
+        fresh.rolesInChipOrder.map((n) => n.id),
+        ['rest', 'work', 'home', 'play'],
+      );
+    });
+
+    test('moveRole goes through the same single batch and log', () async {
+      await seedFour();
+
+      expect(await vm.moveRole(id: 'home', delta: 1), isTrue);
+      await logger.idle;
+
+      expect(chipOrder(), ['work', 'rest', 'home', 'play']);
+      expect(counting.batches, hasLength(1));
+      expect(counting.batches.single.toSet(), {'home', 'rest'});
+      expect(await log.recent(), hasLength(1));
+    });
+  });
+
+  group('setRoleUnfocused', () {
+    late _CountingRepository counting;
+    late InMemoryActivityLogRepository log;
+    late ActivityLogger logger;
+
+    Future<void> seedWithLogger() async {
+      await repository.saveNodes([
+        role('work', Priority.critical),
+        role('home', Priority.high, position: 1),
+        role('rest', Priority.medium, position: 2),
+        role('task', Priority.low, parentId: 'work'),
+      ]);
+      counting = _CountingRepository(repository);
+      log = InMemoryActivityLogRepository();
+      logger = ActivityLogger(log);
+      vm = NodeTreeViewModel(counting, logger: logger);
+      await vm.load();
+    }
+
+    test('sets and clears the flag, in storage too', () async {
+      await seedWithLogger();
+
+      expect(await vm.setRoleUnfocused('home', true), isTrue);
+      expect(vm.tree.nodeById('home')!.unfocused, isTrue);
+      var stored = {
+        for (final node in await repository.getAllNodes()) node.id: node,
+      };
+      expect(stored['home']!.unfocused, isTrue);
+
+      expect(await vm.setRoleUnfocused('home', false), isTrue);
+      stored = {
+        for (final node in await repository.getAllNodes()) node.id: node,
+      };
+      expect(stored['home']!.unfocused, isFalse);
+    });
+
+    test('writes only the flag and updatedAt, as a single save', () async {
+      await seedWithLogger();
+      final before = vm.tree.nodeById('work')!;
+      final untouched = vm.tree.nodeById('home')!.updatedAt;
+
+      await vm.setRoleUnfocused('work', true);
+
+      expect(counting.singles, ['work']);
+      expect(counting.batches, isEmpty);
+      final after = vm.tree.nodeById('work')!;
+      expect(after.unfocused, isTrue);
+      expect(after.title, before.title);
+      expect(after.priority, before.priority);
+      expect(after.position, before.position);
+      expect(after.mark, before.mark);
+      expect(after.colorPreset, before.colorPreset);
+      expect(after.updatedAt.isBefore(before.updatedAt), isFalse);
+      expect(after.updatedAt, isNot(before.updatedAt));
+      // Nobody else was written, the active role and the order stand.
+      expect(vm.tree.nodeById('home')!.updatedAt, untouched);
+      expect(vm.activeRole!.id, 'work');
+      expect(chipOrder(), ['work', 'home', 'rest']);
+    });
+
+    test('an unchanged value writes nothing', () async {
+      await seedWithLogger();
+
+      expect(await vm.setRoleUnfocused('home', false), isTrue);
+
+      expect(counting.writes, 0);
+    });
+
+    test('a node that is not a role is refused, and nothing is written',
+        () async {
+      await seedWithLogger();
+
+      expect(await vm.setRoleUnfocused('task', true), isFalse);
+      expect(await vm.setRoleUnfocused('nope', true), isFalse);
+
+      expect(counting.writes, 0);
+      expect(vm.tree.nodeById('task')!.unfocused, isFalse);
+    });
+
+    test('leaves the activity log empty', () async {
+      await seedWithLogger();
+
+      await vm.setRoleUnfocused('home', true);
+      await vm.setRoleUnfocused('home', false);
+      await vm.setRoleUnfocused('work', true);
+      // A later edit of a flagged role logs the edit, never the flag.
+      await vm.updateNode(vm.tree.nodeById('work')!);
+      await logger.idle;
+
+      expect(await log.recent(), isEmpty);
     });
   });
 

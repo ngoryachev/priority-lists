@@ -1,0 +1,24 @@
+-- A role's "out of focus" flag.
+--
+-- The roles are the tree's top-level nodes, shown as chips under the AppBar.
+-- A role the user has set aside for now is flagged `unfocused`: its chip is
+-- drawn muted, but it keeps its place in the row and stays fully usable. The
+-- flag is orthogonal to the 1-4 priority (which is what makes a role the active
+-- one) and to `position` (which orders the chips). It is only ever set on
+-- top-level nodes; see PriorityNode.unfocused in
+-- lib/domain/models/priority_node.dart.
+--
+-- NOT NULL DEFAULT false, so there is no backfill: adding the column fills
+-- every existing row with false, which is exactly "in focus" — the state every
+-- role is in today.
+--
+-- Nothing else is touched: priority, position and created_at are none of this
+-- migration's business. A build that does not know the column omits it from
+-- its upsert payload, which PostgREST turns into an ON CONFLICT update that
+-- assigns no `unfocused` — so an old client cannot clear a flag set on another
+-- device; the row keeps whatever value it had.
+--
+-- Applied by supabase/scripts/apply_migrations.sh, which the Deploy workflow
+-- runs; safe to re-run. Verified by supabase/scripts/verify_009.sh.
+
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS unfocused BOOLEAN NOT NULL DEFAULT false;

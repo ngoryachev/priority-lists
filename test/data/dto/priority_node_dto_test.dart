@@ -19,6 +19,7 @@ void main() {
         'position': 4,
         'colorValue': ColorPreset.blue.colorValue,
         'mark': NodeMark.flame.value,
+        'unfocused': true,
         'createdAt': '2024-01-15T10:30:00.000',
         'updatedAt': '2024-01-15T10:30:00.000',
       };
@@ -35,6 +36,7 @@ void main() {
       expect(entity.position, 4);
       expect(entity.colorPreset, ColorPreset.blue);
       expect(entity.mark, NodeMark.flame);
+      expect(entity.unfocused, isTrue);
     });
 
     test('round-trips an entity without a parent or colour', () {
@@ -134,6 +136,50 @@ void main() {
       expect(json.containsKey('mark'), isTrue);
       expect(json['mark'], isNull);
       expect(PriorityNodeDto.fromJson(json).toEntity().mark, isNull);
+    });
+
+    test('a stored row with no unfocused key loads as in focus', () {
+      final entity = PriorityNodeDto.fromJson({
+        'id': 'n',
+        'title': 'T',
+        'priority': 1,
+        'position': 3,
+        'createdAt': '2024-01-15T10:30:00.000',
+        'updatedAt': '2024-01-15T10:30:00.000',
+      }).toEntity();
+
+      expect(entity.unfocused, isFalse);
+      expect(entity.priority, Priority.critical);
+      expect(entity.position, 3);
+    });
+
+    test('a null unfocused value loads as in focus', () {
+      final entity = PriorityNodeDto.fromJson({
+        'id': 'n',
+        'title': 'T',
+        'priority': 1,
+        'unfocused': null,
+        'createdAt': '2024-01-15T10:30:00.000',
+        'updatedAt': '2024-01-15T10:30:00.000',
+      }).toEntity();
+
+      expect(entity.unfocused, isFalse);
+    });
+
+    test('the focus flag round-trips through an entity', () {
+      for (final unfocused in [true, false]) {
+        final node = PriorityNode(
+          id: 'n',
+          title: 'T',
+          priority: Priority.low,
+          unfocused: unfocused,
+          createdAt: now,
+          updatedAt: now,
+        );
+        final json = PriorityNodeDto.fromEntity(node).toJson();
+        expect(json['unfocused'], unfocused);
+        expect(PriorityNodeDto.fromJson(json).toEntity().unfocused, unfocused);
+      }
     });
 
     test('a colour that is no longer a preset degrades to none', () {

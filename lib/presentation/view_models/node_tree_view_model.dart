@@ -219,18 +219,34 @@ class NodeTreeViewModel extends ChangeNotifier {
   /// Moves a role one place along the chip bar, [delta] being -1 for left and
   /// +1 for right. A no-op at the ends of the row.
   ///
-  /// Only `position` is written — the whole roles level is renumbered 0..n-1,
-  /// the way a drag renumbers a level of cards — so reordering the chips never
-  /// changes which role is active.
+  /// The write itself is [reorderRole]'s, so the menu and a drag share it.
   Future<bool> moveRole({required String id, required int delta}) async {
-    final roles = List.of(_tree.rolesInChipOrder);
+    final roles = _tree.rolesInChipOrder;
     final from = roles.indexWhere((role) => role.id == id);
     if (from < 0) return false;
     final to = from + delta;
     if (to < 0 || to >= roles.length) return false;
+    return reorderRole(id: id, newIndex: to);
+  }
+
+  /// Puts a role at [newIndex] of the chip bar — the index it ends up at once
+  /// it has been taken out of its old place and put back in.
+  ///
+  /// Only `position` is written — the whole roles level is renumbered 0..n-1,
+  /// the way a drag renumbers a level of cards, in one
+  /// [PriorityNodeRepository.saveNodes] — so reordering the chips never
+  /// changes which role is active. Dropping a role where it already is writes
+  /// and logs nothing. Returns false for an unknown role or an index outside
+  /// the row.
+  Future<bool> reorderRole({required String id, required int newIndex}) async {
+    final roles = List.of(_tree.rolesInChipOrder);
+    final from = roles.indexWhere((role) => role.id == id);
+    if (from < 0) return false;
+    if (newIndex < 0 || newIndex >= roles.length) return false;
+    if (newIndex == from) return true;
 
     final moved = roles.removeAt(from);
-    roles.insert(to, moved);
+    roles.insert(newIndex, moved);
 
     final now = DateTime.now();
     final changed = <PriorityNode>[];
@@ -250,11 +266,35 @@ class NodeTreeViewModel extends ChangeNotifier {
         moved,
         treeBefore,
         fromRank: from,
-        toRank: to,
+        toRank: newIndex,
         previousPriority: moved.priority,
       );
     }
     return saved;
+  }
+
+  /// Flags a role as out of focus, or brings it back. See
+  /// [PriorityNode.unfocused].
+  ///
+  /// Like [setMark] this writes nothing but the flag and `updatedAt`, as a
+  /// single [PriorityNodeRepository.saveNode] with `claimsCritical: false`: no
+  /// priority, no position, so neither the active role nor the chip order
+  /// moves. Unlike a mark it is not an activity — nothing goes to the log.
+  ///
+  /// Returns false, writing nothing, for a node that is not a role; true with
+  /// no write when the flag already has that value.
+  Future<bool> setRoleUnfocused(String id, bool unfocused) async {
+    final current = _tree.nodeById(id);
+    if (current == null || current.parentId != null) return false;
+    if (current.unfocused == unfocused) return true;
+
+    final now = DateTime.now();
+    return _saveExclusive(
+      current.copyWith(unfocused: unfocused, updatedAt: now),
+      now: now,
+      claimsCritical: false,
+      log: (_) {},
+    );
   }
 
   /// Deletes a role and everything under it, then makes sure a role is active
