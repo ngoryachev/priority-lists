@@ -117,5 +117,41 @@ void main() {
       expect(child.withParent(null).parentId, isNull);
       expect(child.withParent(null).isRoot, isTrue);
     });
+
+    test('a node is in focus unless told otherwise', () {
+      expect(node().unfocused, isFalse);
+    });
+
+    test('copyWith keeps the focus flag unless given one', () {
+      final flagged = node().copyWith(unfocused: true);
+      expect(flagged.unfocused, isTrue);
+      expect(flagged.copyWith(title: 'Renamed').unfocused, isTrue);
+      expect(flagged.copyWith(unfocused: false).unfocused, isFalse);
+    });
+
+    test('flagging a node out of focus touches nothing else', () {
+      final before = node(color: ColorPreset.values.first, mark: NodeMark.ice);
+      final after = before.copyWith(unfocused: true);
+      expect(after.title, before.title);
+      expect(after.priority, before.priority);
+      expect(after.position, before.position);
+      expect(after.colorPreset, before.colorPreset);
+      expect(after.mark, before.mark);
+      expect(after.parentId, before.parentId);
+      expect(after.createdAt, before.createdAt);
+    });
+
+    test('withParent carries the focus flag through', () {
+      final flagged = node(parentId: 'p').copyWith(unfocused: true);
+      expect(flagged.withParent(null).unfocused, isTrue);
+    });
+
+    test('equality stays id-only, whatever the focus flag is', () {
+      final focused = node();
+      final unfocused = node().copyWith(unfocused: true);
+      expect(unfocused, equals(focused));
+      expect(unfocused.hashCode, focused.hashCode);
+      expect({focused, unfocused}, hasLength(1));
+    });
   });
 }

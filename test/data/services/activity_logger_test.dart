@@ -169,6 +169,19 @@ void main() {
     expect((await entries()).length, 1); // the creation only
   });
 
+  test('a change in the focus flag alone is not logged as an edit', () async {
+    final role = await seed('Work');
+    // Straight through the logger, as a caller that bypassed
+    // setRoleUnfocused would: the flag is not a field `changed` reports.
+    logger.changed(role, role.copyWith(unfocused: true), vm.tree);
+    // And through the view model: flag it, then save a node whose only
+    // difference from the stored one is the flag.
+    await vm.setRoleUnfocused(role.id, true);
+    await vm.updateNode(vm.tree.nodeById(role.id)!.copyWith(unfocused: false));
+
+    expect((await entries()).length, 1); // the creation only
+  });
+
   test('a move records both ends of the trip', () async {
     final work = await seed('Work');
     final home = await seed('Home');

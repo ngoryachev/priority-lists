@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../domain/models/color_preset.dart';
@@ -74,9 +75,16 @@ class SupabasePriorityNodeRepository implements PriorityNodeRepository {
     return waves;
   }
 
-  Map<String, dynamic> _toRow(PriorityNode node) => {
+  Map<String, dynamic> _toRow(PriorityNode node) => rowFor(node, _userId);
+
+  PriorityNode _toEntity(Map<String, dynamic> json) => nodeFromRow(json);
+
+  /// The `nodes` row written for [node]. Static so tests can check the mapping
+  /// without a [SupabaseClient].
+  @visibleForTesting
+  static Map<String, dynamic> rowFor(PriorityNode node, String userId) => {
         'id': node.id,
-        'user_id': _userId,
+        'user_id': userId,
         'parent_id': node.parentId,
         'title': node.title,
         'description': node.description,
@@ -84,11 +92,14 @@ class SupabasePriorityNodeRepository implements PriorityNodeRepository {
         'position': node.position,
         'color_value': node.colorPreset?.colorValue,
         'mark': node.mark?.value,
+        'unfocused': node.unfocused,
         'created_at': node.createdAt.toUtc().toIso8601String(),
         'updated_at': node.updatedAt.toUtc().toIso8601String(),
       };
 
-  PriorityNode _toEntity(Map<String, dynamic> json) => PriorityNode(
+  /// The node a `nodes` row reads as. See [rowFor].
+  @visibleForTesting
+  static PriorityNode nodeFromRow(Map<String, dynamic> json) => PriorityNode(
         id: json['id'] as String,
         parentId: json['parent_id'] as String?,
         title: json['title'] as String,
@@ -100,6 +111,8 @@ class SupabasePriorityNodeRepository implements PriorityNodeRepository {
         // A value this build does not know — or a column an older schema has
         // not grown yet — reads as unmarked.
         mark: NodeMark.tryFromValue(json['mark'] as String?),
+        // Same tolerance: a schema without migration 009 reads as in focus.
+        unfocused: (json['unfocused'] as bool?) ?? false,
         createdAt: DateTime.parse(json['created_at'] as String),
         updatedAt: DateTime.parse(json['updated_at'] as String),
       );

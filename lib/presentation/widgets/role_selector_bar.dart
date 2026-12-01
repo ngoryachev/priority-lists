@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
@@ -16,9 +17,20 @@ import 'node_form_dialog.dart';
 /// Tapping another chip makes that role the active one, which is a plain
 /// priority write: the active role is simply the red one, and red is already
 /// exclusive among siblings, so the role that held it drops to `high` on its
-/// own. Tapping the active chip, or long-pressing any of them, opens the menu
-/// that renames, recolours, reorders and deletes a role; the trailing "+" chip
-/// creates one.
+/// own. Tapping the active chip, or long-pressing any of them and letting go
+/// without moving, opens the menu that renames, recolours, reorders, sets out
+/// of focus and deletes a role; the trailing "+" chip creates one.
+///
+/// Long-pressing a chip and then moving the finger drags it: dropping it on
+/// another chip puts it in that chip's place, and the new order is stored
+/// through `position` ([NodeTreeViewModel.reorderRole]). A swipe that starts
+/// moving before the long-press fires still scrolls the row, and a tap is
+/// still a tap. The "+" chip is neither draggable nor a drop target, so it
+/// always stays last.
+///
+/// A role flagged out of focus ([PriorityNode.unfocused]) is drawn muted but
+/// keeps its place and every interaction; the active one stays recognisably
+/// selected, just muted with the rest.
 ///
 /// While a node is being moved by tap ([movingNodeId] set), the chips become
 /// drop targets instead: every role the node is not already a direct child of
@@ -46,7 +58,7 @@ class RoleSelectorBar extends StatefulWidget {
 }
 
 /// What the chip menu can do to a role.
-enum _RoleMenuAction { edit, moveLeft, moveRight, delete }
+enum _RoleMenuAction { edit, moveLeft, moveRight, toggleFocus, delete }
 
 class _RoleSelectorBarState extends State<RoleSelectorBar> {
   /// Keyed by node id, so a chip keeps its key across renames and reorders.
@@ -57,6 +69,14 @@ class _RoleSelectorBarState extends State<RoleSelectorBar> {
   String? _revealed;
 
   GlobalKey _keyFor(String id) => _chipKeys.putIfAbsent(id, GlobalKey.new);
+
+  /// Where the finger is now, and where it was when the current chip drag
+  /// started. A drag that ends where it began is a long-press released in
+  /// place, which opens the menu. Read off a [Listener] rather than the drag's
+  /// own updates: those are restricted to the horizontal axis, and a finger
+  /// that wandered down off the bar has still moved.
+  Offset? _pointerAt;
+  Offset? _dragStartedAt;
 
   @override
   Widget build(BuildContext context) {
@@ -82,37 +102,108 @@ class _RoleSelectorBarState extends State<RoleSelectorBar> {
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Row(
-          children: [
-            for (var i = 0; i < roles.length; i++)
-              if (isMoving)
-                _RoleChip(
+        child: Listener(
+          onPointerDown: (event) => _pointerAt = event.position,
+          onPointerMove: (event) => _pointerAt = event.position,
+          onPointerUp: (event) => _pointerAt = event.position,
+          child: Row(
+            children: [
+              for (var i = 0; i < roles.length; i++)
+                KeyedSubtree(
                   key: _keyFor(roles[i].id),
-                  role: roles[i],
-                  isActive: roles[i].id == activeId,
-                  // Dropping a node into the role it already sits in directly
-                  // would change nothing; from deeper down it lifts the node
-                  // to that role's level, which is a real move.
-                  isDropTarget: roles[i].id != moving.parentId &&
-                      roles[i].id != moving.id,
-                  onTap: () => onDropInto(roles[i]),
-                )
-              else
-                _RoleChip(
-                  key: _keyFor(roles[i].id),
-                  role: roles[i],
-                  isActive: roles[i].id == activeId,
-                  // The active chip has nothing to switch to, so its tap is
-                  // the menu — which is also what a long-press does anywhere.
-                  onTap: roles[i].id == activeId
-                      ? () => _openMenu(vm, roles, i)
-                      : () => _switchTo(vm, roles[i]),
-                  onLongPress: () => _openMenu(vm, roles, i),
+                  child: isMoving
+                      ? _RoleChip(
+                          role: roles[i],
+                          isActive: roles[i].id == activeId,
+                          // Dropping a node into the role it already sits in
+                          // directly would change nothing; from deeper down it
+                          // lifts the node to that role's level, which is a
+                          // real move.
+                          isDropTarget: roles[i].id != moving.parentId &&
+                              roles[i].id != moving.id,
+                          onTap: () => onDropInto(roles[i]),
+                        )
+                      : _draggableChip(vm, roles, i, activeId),
                 ),
-            if (!isMoving) _AddRoleChip(onTap: () => _addRole(vm)),
-          ],
+              if (!isMoving) _AddRoleChip(onTap: () => _addRole(vm)),
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  /// The chip at [index] outside move mode: a drop target for the other
+  /// chips, and draggable itself after a long-press.
+  ///
+  /// [LongPressDraggable] waits [kLongPressTimeout] before it claims the
+  /// pointer, and gives up if the finger moves past the touch slop first — so
+  /// a quick swipe is left to the scroll view and a quick tap to the chip.
+  /// Once it has claimed the pointer, a release that has not moved is the
+  /// long-press menu rather than a drop.
+  Widget _draggableChip(
+    NodeTreeViewModel vm,
+    List<PriorityNode> roles,
+    int index,
+    String? activeId,
+  ) {
+    final role = roles[index];
+    final isActive = role.id == activeId;
+    void onTap() => isActive
+        // The active chip has nothing to switch to, so its tap is the menu —
+        // which is also what a long-press does anywhere.
+        ? _openMenu(vm, roles, index)
+        : _switchTo(vm, roles[index]);
+
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (details) => details.data != role.id,
+      // Remove-then-insert: the dragged chip takes this chip's index, which
+      // puts it after this one when it came from the left and before it when
+      // it came from the right.
+      onAcceptWithDetails: (details) =>
+          vm.reorderRole(id: details.data, newIndex: index),
+      builder: (context, candidates, _) {
+        final from = candidates.isEmpty
+            ? -1
+            : roles.indexWhere((r) => r.id == candidates.first);
+        return LongPressDraggable<String>(
+          data: role.id,
+          axis: Axis.horizontal,
+          onDragStarted: () => _dragStartedAt = _pointerAt,
+          onDragEnd: (details) {
+            final start = _dragStartedAt;
+            final end = _pointerAt;
+            _dragStartedAt = null;
+            if (details.wasAccepted || !mounted) return;
+            final moved = start == null || end == null
+                ? 0.0
+                : (end - start).distance;
+            if (moved <= kTouchSlop) _openMenu(vm, roles, index);
+          },
+          feedback: Material(
+            color: Colors.transparent,
+            elevation: 6,
+            shape: const StadiumBorder(),
+            child: _RoleChip(role: role, isActive: isActive, onTap: () {}),
+          ),
+          // Same size as the chip, so the row does not close up under the
+          // finger while the chip is in the air.
+          childWhenDragging: Opacity(
+            opacity: 0.3,
+            child: _RoleChip(role: role, isActive: isActive, onTap: () {}),
+          ),
+          child: _RoleChip(
+            role: role,
+            isActive: isActive,
+            onTap: onTap,
+            insertionMark: from < 0
+                ? null
+                : from < index
+                    ? AxisDirection.right
+                    : AxisDirection.left,
+          ),
+        );
+      },
     );
   }
 
@@ -161,6 +252,10 @@ class _RoleSelectorBarState extends State<RoleSelectorBar> {
           child: const Text('Move right'),
         ),
         PopupMenuItem(
+          value: _RoleMenuAction.toggleFocus,
+          child: Text(role.unfocused ? 'Back in focus' : 'Out of focus'),
+        ),
+        PopupMenuItem(
           value: _RoleMenuAction.delete,
           // There is always at least one role: without one the main screen
           // would have no level to show at all.
@@ -178,6 +273,8 @@ class _RoleSelectorBarState extends State<RoleSelectorBar> {
         await vm.moveRole(id: role.id, delta: -1);
       case _RoleMenuAction.moveRight:
         await vm.moveRole(id: role.id, delta: 1);
+      case _RoleMenuAction.toggleFocus:
+        await vm.setRoleUnfocused(role.id, !role.unfocused);
       case _RoleMenuAction.delete:
         await _deleteRole(vm, role);
     }
@@ -286,20 +383,26 @@ class _RoleChip extends StatelessWidget {
   final PriorityNode role;
   final bool isActive;
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
+
+  /// Which side of the chip a dragged chip would land on, drawn as a thin bar
+  /// inside the chip's own horizontal padding so nothing moves; null when no
+  /// chip is hovering over this one.
+  final AxisDirection? insertionMark;
 
   /// Set while a node is being moved: null outside move mode, true when the
   /// node can be dropped here, false when it cannot (the chip is then inert).
   final bool? isDropTarget;
 
   const _RoleChip({
-    super.key,
     required this.role,
     required this.isActive,
     required this.onTap,
-    this.onLongPress,
+    this.insertionMark,
     this.isDropTarget,
   });
+
+  /// How much an out-of-focus chip is muted.
+  static const double unfocusedOpacity = 0.45;
 
   @override
   Widget build(BuildContext context) {
@@ -352,14 +455,41 @@ class _RoleChip extends StatelessWidget {
       );
     }
 
-    return Padding(
+    final Widget described = role.description.isEmpty
+        ? chip
+        : Tooltip(
+            message: role.description,
+            // Outside move mode a long-press belongs to the drag and the menu;
+            // a tooltip racing them for it would swallow both. Hover still
+            // shows it.
+            triggerMode: dropTarget == null
+                ? TooltipTriggerMode.manual
+                : TooltipTriggerMode.longPress,
+            child: chip,
+          );
+    // Move mode keeps its look exactly: the green targets say all there is to
+    // say there.
+    final muted = dropTarget == null && role.unfocused
+        ? Opacity(opacity: unfocusedOpacity, child: described)
+        : described;
+
+    final mark = insertionMark;
+    final padded = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 3),
-      child: GestureDetector(
-        onLongPress: onLongPress,
-        child: role.description.isEmpty
-            ? chip
-            : Tooltip(message: role.description, child: chip),
+      child: muted,
+    );
+    if (mark == null) return padded;
+    // A painted border, not a laid-out one: DecoratedBox adds no size, so the
+    // bar sits over the padding and the row does not shift.
+    final side = BorderSide(color: scheme.primary, width: 2);
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        border: mark == AxisDirection.left
+            ? Border(left: side)
+            : Border(right: side),
       ),
+      child: padded,
     );
   }
 }

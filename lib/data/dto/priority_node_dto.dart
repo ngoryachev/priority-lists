@@ -16,6 +16,9 @@ class PriorityNodeDto {
   /// Stored [NodeMark.value], or null for an unmarked node.
   final String? mark;
 
+  /// See [PriorityNode.unfocused].
+  final bool unfocused;
+
   final String createdAt;
   final String updatedAt;
 
@@ -28,6 +31,7 @@ class PriorityNodeDto {
     required this.position,
     required this.colorValue,
     this.mark,
+    this.unfocused = false,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -47,6 +51,8 @@ class PriorityNodeDto {
       // Files written before marks existed carry no key at all, which reads
       // as unmarked — the same tolerance as 'position' and 'colorValue'.
       mark: json['mark'] as String?,
+      // Likewise for the focus flag: a missing key (or null) is "in focus".
+      unfocused: json['unfocused'] as bool? ?? false,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
     );
@@ -62,6 +68,7 @@ class PriorityNodeDto {
       'position': position,
       'colorValue': colorValue,
       'mark': mark,
+      'unfocused': unfocused,
       'createdAt': createdAt,
       'updatedAt': updatedAt,
     };
@@ -77,6 +84,7 @@ class PriorityNodeDto {
       position: node.position,
       colorValue: node.colorPreset?.colorValue,
       mark: node.mark?.value,
+      unfocused: node.unfocused,
       createdAt: node.createdAt.toIso8601String(),
       updatedAt: node.updatedAt.toIso8601String(),
     );
@@ -92,6 +100,7 @@ class PriorityNodeDto {
       position: position,
       colorPreset: ColorPreset.tryFromColorValue(colorValue),
       mark: NodeMark.tryFromValue(mark),
+      unfocused: unfocused,
       createdAt: DateTime.parse(createdAt),
       updatedAt: DateTime.parse(updatedAt),
     );

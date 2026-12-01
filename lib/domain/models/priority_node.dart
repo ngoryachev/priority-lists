@@ -33,6 +33,12 @@ class PriorityNode {
   /// of its level's card list and pinned above it.
   final NodeMark? mark;
 
+  /// "Out of focus": only meaningful on a role (a top-level node). The role's
+  /// chip is drawn muted, but the flag is orthogonal to [priority] — it never
+  /// changes which role is active — and to [position]: the chip keeps its
+  /// place in the row. Synced like every other field.
+  final bool unfocused;
+
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -45,6 +51,7 @@ class PriorityNode {
     this.position = 0,
     this.colorPreset,
     this.mark,
+    this.unfocused = false,
     required this.createdAt,
     required this.updatedAt,
   }) {
@@ -75,6 +82,7 @@ class PriorityNode {
     bool clearColorPreset = false,
     NodeMark? mark,
     bool clearMark = false,
+    bool? unfocused,
     DateTime? updatedAt,
   }) {
     return PriorityNode(
@@ -86,6 +94,7 @@ class PriorityNode {
       position: position ?? this.position,
       colorPreset: clearColorPreset ? null : (colorPreset ?? this.colorPreset),
       mark: clearMark ? null : (mark ?? this.mark),
+      unfocused: unfocused ?? this.unfocused,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -104,6 +113,7 @@ class PriorityNode {
       position: position,
       colorPreset: colorPreset,
       mark: mark,
+      unfocused: unfocused,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
