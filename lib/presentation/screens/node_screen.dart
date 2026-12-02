@@ -812,17 +812,32 @@ class _NodeScreenState extends State<NodeScreen> with WidgetsBindingObserver {
 
   /// Adds a child of [parent] — the active role on the main screen, this
   /// screen's node below it.
+  ///
+  /// With the priority filter active, a new node (not a role) starts at the
+  /// filter's threshold and cannot go below it: otherwise it would be hidden
+  /// by the filter the moment it is created.
   Future<void> _addChild(NodeTreeViewModel vm, PriorityNode? parent) async {
+    final filter = context.read<FilterViewModel>();
+    final floor = parent != null && filter.level < FilterViewModel.maxLevel
+        ? Priority.fromValue(filter.level)
+        : null;
     final result = await showDialog<NodeFormResult>(
       context: context,
-      builder: (_) => NodeFormDialog(parentTitle: parent?.title),
+      builder: (_) => NodeFormDialog(
+        parentTitle: parent?.title,
+        initialPriority: floor ?? Priority.low,
+        lowestAllowedPriority: floor,
+      ),
     );
     if (result == null) return;
+    final priority = floor != null && result.priority.value > floor.value
+        ? floor
+        : result.priority;
     await vm.addChild(
       parentId: parent?.id,
       title: result.title,
       description: result.description,
-      priority: result.priority,
+      priority: priority,
       colorPreset: result.colorPreset,
     );
   }
