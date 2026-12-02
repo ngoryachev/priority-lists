@@ -40,6 +40,11 @@ class NodeFormDialog extends StatefulWidget {
   /// then comes back unchanged.
   final bool showPriority;
 
+  /// The lowest priority the form may return. Picker segments below it are
+  /// disabled, and the result is clamped to it. Null means every priority is
+  /// allowed.
+  final Priority? lowestAllowedPriority;
+
   const NodeFormDialog({
     super.key,
     this.initialTitle,
@@ -48,6 +53,7 @@ class NodeFormDialog extends StatefulWidget {
     this.initialColor,
     this.parentTitle,
     this.showPriority = true,
+    this.lowestAllowedPriority,
   });
 
   @override
@@ -128,6 +134,7 @@ class _NodeFormDialogState extends State<NodeFormDialog> {
                 const SizedBox(height: 8),
                 PriorityPickerWidget(
                   selected: _selectedPriority,
+                  lowestAllowed: widget.lowestAllowedPriority,
                   onChanged: (p) => setState(() => _selectedPriority = p),
                 ),
               ],
@@ -186,11 +193,15 @@ class _NodeFormDialogState extends State<NodeFormDialog> {
 
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
+    final floor = widget.lowestAllowedPriority;
+    final priority = floor != null && _selectedPriority.value > floor.value
+        ? floor
+        : _selectedPriority;
     Navigator.of(context).pop(
       NodeFormResult(
         title: _titleController.text.trim(),
         description: _descriptionController.text.trim(),
-        priority: _selectedPriority,
+        priority: priority,
         colorPreset: _selectedColor,
       ),
     );
