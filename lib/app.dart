@@ -6,6 +6,7 @@ import 'data/services/auth_service.dart';
 import 'domain/repositories/activity_filter_repository.dart';
 import 'domain/repositories/card_page_repository.dart';
 import 'domain/repositories/last_node_repository.dart';
+import 'domain/repositories/priority_filter_repository.dart';
 import 'domain/repositories/priority_node_repository.dart';
 import 'presentation/view_models/auth_view_model.dart';
 import 'presentation/view_models/card_page_view_model.dart';
@@ -25,6 +26,14 @@ class PriorityListsApp extends StatelessWidget {
   /// page only for the lifetime of the process.
   final CardPageRepository? cardPageRepository;
 
+  /// Where the account's priority filter is kept. Optional: without it the
+  /// filter does not follow the user to other devices.
+  final PriorityFilterRepository? priorityFilterRepository;
+
+  /// This device's copy of the priority filter. Optional: without it an
+  /// offline launch shows every priority.
+  final PriorityFilterRepository? priorityFilterCache;
+
   /// Where the history screen's type filter is kept. Optional: without it the
   /// filter is forgotten when the app closes.
   final ActivityFilterRepository? activityFilterRepository;
@@ -35,6 +44,8 @@ class PriorityListsApp extends StatelessWidget {
     required this.authService,
     this.lastNodeRepository,
     this.cardPageRepository,
+    this.priorityFilterRepository,
+    this.priorityFilterCache,
     this.activityFilterRepository,
   });
 
@@ -45,8 +56,14 @@ class PriorityListsApp extends StatelessWidget {
         ChangeNotifierProvider(
           create: (_) => AuthViewModel(authService),
         ),
+        // Above the AuthGate, so it outlives a sign-out: the user id is read
+        // at every choice and every read.
         ChangeNotifierProvider(
-          create: (_) => FilterViewModel(),
+          create: (_) => FilterViewModel(
+            remote: priorityFilterRepository,
+            local: priorityFilterCache,
+            currentUserId: () => authService.currentUser?.id,
+          ),
         ),
         // Above the MaterialApp: the user id is read per write, so the same
         // instance serves whoever signs in next.

@@ -2,15 +2,17 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../domain/repositories/card_page_repository.dart';
 import '../../domain/repositories/last_node_repository.dart';
+import '../../domain/repositories/priority_filter_repository.dart';
 
-/// The server-side position — the last opened node and the card pages — kept
-/// in one `user_view_state` row per user (`007_view_state.sql`), so it follows
-/// the user across devices.
+/// The server-side view state — the last opened node, the card pages and the
+/// priority filter — kept in one `user_view_state` row per user
+/// (`007_view_state.sql`, `010_priority_filter.sql`), so it follows the user
+/// across devices.
 ///
 /// Each write touches only its own column: an upsert updates just the columns
-/// it is given, so the node pointer and the card pages never overwrite each
-/// other. Without a signed-in user there is no row: reads answer "nothing
-/// stored" and writes throw, which every caller swallows.
+/// it is given, so the three never overwrite each other. Without a signed-in
+/// user there is no row: reads answer "nothing stored" and writes throw, which
+/// every caller swallows.
 abstract class _SupabaseViewState {
   static const String table = 'user_view_state';
 
@@ -98,5 +100,29 @@ class SupabaseCardPageRepository extends _SupabaseViewState
   @override
   Future<void> save(Map<String, String> pages) async {
     await _write(_requireUser(), {'card_pages': pages});
+  }
+}
+
+/// The header's priority filter, shared by every device of the account.
+///
+/// Its column is read and written on its own, never together with the others:
+/// the web build and migration 010 deploy in parallel, and until the column
+/// exists only these requests may fail.
+class SupabasePriorityFilterRepository extends _SupabaseViewState
+    implements PriorityFilterRepository {
+  SupabasePriorityFilterRepository(super.client);
+
+  @override
+  Future<int?> load(String userId) async {
+    if (userId != _userId) return null;
+    final row = await _row(userId, 'priority_filter');
+    return parsePriorityFilter(row?['priority_filter']);
+  }
+
+  @override
+  Future<void> save(String userId, int level) async {
+    // A choice made under another account must not land in this one's row.
+    if (userId != _requireUser()) return;
+    await _write(userId, {'priority_filter': level});
   }
 }

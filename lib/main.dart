@@ -10,6 +10,7 @@ import 'data/repositories/in_memory_priority_node_repository.dart';
 import 'data/repositories/local_priority_node_repository.dart';
 import 'data/repositories/shared_preferences_activity_filter_repository.dart';
 import 'data/repositories/shared_preferences_last_node_repository.dart';
+import 'data/repositories/shared_preferences_priority_filter_repository.dart';
 import 'data/repositories/supabase_view_state_repository.dart';
 import 'data/repositories/synced_last_node_repository.dart';
 import 'data/services/auth_service.dart';
@@ -58,6 +59,10 @@ Future<void> _runApp() async {
       local: SharedPreferencesLastNodeRepository(),
     ),
     cardPageRepository: SupabaseCardPageRepository(client),
+    // The header's priority filter: the account's value, and this device's
+    // copy of it for when the server cannot be read.
+    priorityFilterRepository: SupabasePriorityFilterRepository(client),
+    priorityFilterCache: SharedPreferencesPriorityFilterRepository(),
     // Which kinds of event History hides is a per-device view preference.
     activityFilterRepository: SharedPreferencesActivityFilterRepository(),
   ));
