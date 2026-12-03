@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -134,7 +136,11 @@ class _NodeScreenState extends State<NodeScreen> with WidgetsBindingObserver {
       // states of the tree are untouched, and the stack is only rebuilt once
       // there is a tree to look the saved node up in.
       final cardPages = _cardPages;
+      final filter = context.read<FilterViewModel>();
       Future.microtask(() async {
+        // On its own, not in the wait below: a filter read that hangs must
+        // not hold back the restore.
+        unawaited(filter.reload());
         // The pages are in before the first card is built, so a card never
         // mounts on page 0 and then jumps.
         await Future.wait([
@@ -245,7 +251,10 @@ class _NodeScreenState extends State<NodeScreen> with WidgetsBindingObserver {
     final vm = context.read<NodeTreeViewModel>();
     final cardPages = _cardPages;
     final roleTime = context.read<RoleTimeViewModel?>();
+    final filter = context.read<FilterViewModel>();
     Future.microtask(() async {
+      // Not awaited, as at launch.
+      unawaited(filter.reload());
       await Future.wait([
         if (roleTime != null) roleTime.refresh(),
         vm.refresh(),
