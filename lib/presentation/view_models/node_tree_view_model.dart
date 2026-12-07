@@ -124,25 +124,35 @@ class NodeTreeViewModel extends ChangeNotifier {
   /// Creates a child of [parentId] (top level when null) and returns it, or
   /// null if the write failed.
   ///
-  /// [position] only matters where it is the whole order — the roles level,
-  /// which is not sorted by priority. Everywhere else the default 0 means "let
-  /// (priority, age) decide", as it always has.
+  /// An explicit [position] is used as given. On the roles level (no
+  /// parent) it is the whole order — that level is not sorted by priority —
+  /// and defaults to 0; callers that care pass their own. On regular levels
+  /// the default puts the new node after every existing sibling, so it ends
+  /// up last in its priority group (priority still sorts first). A node
+  /// created as critical that evicts a red sibling is still placed first by
+  /// [_saveExclusive], which renumbers the level.
   Future<PriorityNode?> addChild({
     String? parentId,
     required String title,
     String description = '',
     required Priority priority,
     ColorPreset? colorPreset,
-    int position = 0,
+    int? position,
   }) async {
     final now = DateTime.now();
+    final resolvedPosition = position ??
+        (parentId == null
+            ? 0
+            : _tree.childrenOf(parentId).fold<int>(
+                    -1, (max, n) => n.position > max ? n.position : max) +
+                1);
     final node = PriorityNode(
       id: _uuid.v4(),
       parentId: parentId,
       title: title,
       description: description,
       priority: priority,
-      position: position,
+      position: resolvedPosition,
       colorPreset: colorPreset,
       createdAt: now,
       updatedAt: now,
