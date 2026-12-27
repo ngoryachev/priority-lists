@@ -6,16 +6,25 @@ import '../../domain/repositories/last_node_repository.dart';
 /// device's position win. The local copy only steps in when the server cannot
 /// be read (offline, the table not migrated yet) or has never been written,
 /// so a device keeps reopening where it was even then.
+///
+/// A server read slower than [remoteTimeout] counts as one that failed:
+/// offline with an expired access token, gotrue retries the refresh for
+/// seconds before the request even starts, and the launch must not wait.
 class SyncedLastNodeRepository implements LastNodeRepository {
   final LastNodeRepository remote;
   final LastNodeRepository local;
+  final Duration remoteTimeout;
 
-  SyncedLastNodeRepository({required this.remote, required this.local});
+  SyncedLastNodeRepository({
+    required this.remote,
+    required this.local,
+    this.remoteTimeout = const Duration(seconds: 3),
+  });
 
   @override
   Future<LastNodePointer?> load() async {
     try {
-      final pointer = await remote.load();
+      final pointer = await remote.load().timeout(remoteTimeout);
       if (pointer != null) return pointer;
     } catch (_) {
       // Fall through to the local copy.

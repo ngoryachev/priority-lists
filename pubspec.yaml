@@ -40,6 +40,12 @@ dependencies:
   web: ^1.1.1
   # Device-local settings (the last opened node); works in the browser too.
   shared_preferences: ^2.5.4
+  # Local read cache of the tree (one record per node): IndexedDB on web, an
+  # append-only file on native. Lower bounds kept low enough for CI's Dart 3.9.
+  sembast: ^3.8.5+2
+  sembast_web: ^2.4.2
+  # Direct for `ClientException`, the transport error a dropped network raises.
+  http: ^1.6.0
 
 dev_dependencies:
   flutter_test:

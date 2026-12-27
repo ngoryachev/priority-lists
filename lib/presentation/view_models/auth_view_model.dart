@@ -13,12 +13,24 @@ class AuthViewModel extends ChangeNotifier {
   bool _isLoading = false;
   String? _error;
 
+  /// Who is signed in follows the client's session, not the events about it.
+  ///
+  /// Offline with an expired access token, gotrue keeps the stored session
+  /// and reports the failed refresh as an error on [AuthService.authStateChanges]
+  /// (`AuthRetryableFetchException`); only an explicit sign-out or a refresh
+  /// the server definitively rejected removes the session and emits
+  /// `signedOut`. So errors are ignored here — a network failure must never
+  /// send the user to the login screen — and the state is re-read from the
+  /// client on every event.
   AuthViewModel(this._authService)
       : _isAuthenticated = _authService.isAuthenticated {
-    _authSubscription = _authService.authStateChanges.listen((state) {
-      _isAuthenticated = state.session != null;
-      notifyListeners();
-    });
+    _authSubscription = _authService.authStateChanges.listen(
+      (_) {
+        _isAuthenticated = _authService.isAuthenticated;
+        notifyListeners();
+      },
+      onError: (Object _) {},
+    );
   }
 
   bool get isAuthenticated => _isAuthenticated;
