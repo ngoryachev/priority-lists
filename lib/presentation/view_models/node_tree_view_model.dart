@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -34,13 +36,27 @@ class NodeTreeViewModel extends ChangeNotifier {
   /// back to the foreground can fire several lifecycle events in a row.
   final Duration minRefreshAge;
 
+  StreamSubscription<List<PriorityNode>>? _serverUpdates;
+
+  /// Bumped every time a server update is applied, so a [load] or [refresh]
+  /// that was already waiting on the repository does not put an older answer
+  /// back over it.
+  int _serverUpdateCount = 0;
+
+  /// [serverUpdates], when given, carries fresh trees the repository read
+  /// from the server after it had already answered from its local copy (see
+  /// `CachingPriorityNodeRepository`). Each one replaces the tree on screen.
+  /// The repository only pushes lists no local write made stale.
   NodeTreeViewModel(
     this._repository, {
     Uuid? uuid,
     ActivityLogger? logger,
+    Stream<List<PriorityNode>>? serverUpdates,
     this.minRefreshAge = const Duration(seconds: 2),
   })  : _uuid = uuid ?? const Uuid(),
-        _logger = logger;
+        _logger = logger {
+    _serverUpdates = serverUpdates?.listen(_applyServerUpdate);
+  }
 
   NodeTree get tree => _tree;
   bool get isLoading => _isLoading;
@@ -67,8 +83,10 @@ class NodeTreeViewModel extends ChangeNotifier {
     notifyListeners();
 
     var read = false;
+    final updatesBefore = _serverUpdateCount;
     try {
-      _setNodes(await _repository.getAllNodes());
+      final nodes = await _repository.getAllNodes();
+      if (_serverUpdateCount == updatesBefore) _setNodes(nodes);
       _loadedAt = DateTime.now();
       read = true;
     } catch (e) {
@@ -110,8 +128,10 @@ class NodeTreeViewModel extends ChangeNotifier {
       return;
     }
     _isRefreshing = true;
+    final updatesBefore = _serverUpdateCount;
     try {
-      _setNodes(await _repository.getAllNodes());
+      final nodes = await _repository.getAllNodes();
+      if (_serverUpdateCount == updatesBefore) _setNodes(nodes);
       _loadedAt = DateTime.now();
       notifyListeners();
     } catch (_) {
@@ -597,6 +617,23 @@ class NodeTreeViewModel extends ChangeNotifier {
     final byId = {for (final node in written) node.id: node};
     final merged = [for (final n in _nodes) byId.remove(n.id) ?? n];
     _setNodes([...merged, ...byId.values]);
+  }
+
+  /// A fresh tree from the server. Never creates the default role: an empty
+  /// list here is another device's deletion, not a first launch, and only an
+  /// explicit [load] decides that a tree needs a root.
+  void _applyServerUpdate(List<PriorityNode> nodes) {
+    _serverUpdateCount++;
+    _setNodes(nodes);
+    _loadedAt = DateTime.now();
+    // [error] is left alone: it may report a write that just failed.
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _serverUpdates?.cancel();
+    super.dispose();
   }
 
   void _setNodes(List<PriorityNode> nodes) {

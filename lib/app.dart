@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'data/local/node_cache_store.dart';
 import 'data/repositories/in_memory_activity_filter_repository.dart';
 import 'data/services/auth_service.dart';
 import 'domain/repositories/activity_filter_repository.dart';
@@ -38,6 +39,10 @@ class PriorityListsApp extends StatelessWidget {
   /// filter is forgotten when the app closes.
   final ActivityFilterRepository? activityFilterRepository;
 
+  /// This device's copy of the tree, so it opens without network. Optional:
+  /// without it the tree is read from the server only.
+  final NodeCacheStore? nodeCache;
+
   const PriorityListsApp({
     super.key,
     required this.localRepository,
@@ -47,6 +52,7 @@ class PriorityListsApp extends StatelessWidget {
     this.priorityFilterRepository,
     this.priorityFilterCache,
     this.activityFilterRepository,
+    this.nodeCache,
   });
 
   @override
@@ -97,7 +103,10 @@ class PriorityListsApp extends StatelessWidget {
           useMaterial3: true,
           brightness: Brightness.dark,
         ),
-        home: AuthGate(localRepository: localRepository),
+        home: AuthGate(
+          localRepository: localRepository,
+          nodeCache: nodeCache,
+        ),
       ),
     );
   }
