@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' show ClientException;
 import 'package:priority_lists/data/local/node_cache_store.dart';
+import 'package:priority_lists/data/local/outbox_store.dart';
 import 'package:priority_lists/data/repositories/caching_priority_node_repository.dart';
 import 'package:priority_lists/domain/models/priority_node.dart';
 import 'package:priority_lists/presentation/view_models/node_tree_view_model.dart';
@@ -24,17 +24,24 @@ void main() {
 
   tearDown(() => db.close());
 
+  CachingPriorityNodeRepository wrapper() {
+    final sync = fakeSync(db, remote: remote);
+    addTearDown(sync.dispose);
+    return CachingPriorityNodeRepository(
+      remote: remote,
+      store: store,
+      userId: 'alice',
+      sync: sync,
+    );
+  }
+
   Set<String> ids(List<PriorityNode> nodes) => {for (final n in nodes) n.id};
 
   test('closing while a background refresh is in flight neither throws nor '
       'pushes', () async {
     await store.replaceAll('alice', [node('a')]);
     remote.nodes['b'] = node('b');
-    final repo = CachingPriorityNodeRepository(
-      remote: remote,
-      store: store,
-      userId: 'alice',
-    );
+    final repo = wrapper();
     final pushed = <List<PriorityNode>>[];
     repo.serverUpdates.listen(pushed.add);
 
@@ -51,11 +58,7 @@ void main() {
 
   test('a closed wrapper starts no further background refreshes', () async {
     await store.replaceAll('alice', [node('a')]);
-    final repo = CachingPriorityNodeRepository(
-      remote: remote,
-      store: store,
-      userId: 'alice',
-    );
+    final repo = wrapper();
     await repo.close();
     final readsBefore = remote.reads;
     expect(ids(await repo.getAllNodes()), {'a'});
@@ -63,23 +66,37 @@ void main() {
     expect(remote.reads, readsBefore);
   });
 
-  test('offline writes fail without touching the cache, and the cached tree '
-      'is still served afterwards', () async {
+  test('offline writes succeed locally, are queued, and the cached tree '
+      'served afterwards shows them', () async {
     await store.replaceAll('alice', [node('a'), node('b', parentId: 'a')]);
     remote.offline = true;
+    final repo = wrapper();
+    addTearDown(repo.close);
+
+    await repo.saveNode(node('c'));
+    await repo.deleteNode('a');
+    expect(ids(await repo.getAllNodes()), {'c'});
+    await repo.pendingRefresh;
+    expect(ids(await store.load('alice')), {'c'});
+    expect(await OutboxStore(db).pendingCount('alice'), 2);
+    expect(remote.nodes, isEmpty);
+  });
+
+  test('a local database failure fails the write and queues nothing',
+      () async {
+    await store.replaceAll('alice', [node('a')]);
+    final sync = fakeSync(db, remote: remote);
+    addTearDown(sync.dispose);
     final repo = CachingPriorityNodeRepository(
       remote: remote,
-      store: store,
+      store: _BrokenWriteStore(db),
       userId: 'alice',
+      sync: sync,
     );
     addTearDown(repo.close);
 
-    await expectLater(
-        repo.saveNode(node('c')), throwsA(isA<ClientException>()));
-    await expectLater(repo.deleteNode('a'), throwsA(isA<ClientException>()));
-    expect(ids(await repo.getAllNodes()), {'a', 'b'});
-    await repo.pendingRefresh;
-    expect(ids(await store.load('alice')), {'a', 'b'});
+    await expectLater(repo.saveNode(node('b')), throwsStateError);
+    expect(await OutboxStore(db).pendingCount('alice'), 0);
   });
 
   group('NodeTreeViewModel over the real wrapper', () {
@@ -87,11 +104,7 @@ void main() {
         'default role being written', () async {
       await store.replaceAll('alice', [node('root')]);
       // The server no longer has the root: another device deleted it.
-      final repo = CachingPriorityNodeRepository(
-        remote: remote,
-        store: store,
-        userId: 'alice',
-      );
+      final repo = wrapper();
       addTearDown(repo.close);
       final vm = NodeTreeViewModel(repo, serverUpdates: repo.serverUpdates);
       addTearDown(vm.dispose);
@@ -111,11 +124,7 @@ void main() {
       remote
         ..nodes['root'] = node('root')
         ..offline = true;
-      final repo = CachingPriorityNodeRepository(
-        remote: remote,
-        store: store,
-        userId: 'alice',
-      );
+      final repo = wrapper();
       addTearDown(repo.close);
       final vm = NodeTreeViewModel(repo, serverUpdates: repo.serverUpdates);
       addTearDown(vm.dispose);
@@ -128,11 +137,20 @@ void main() {
         priority: node('x').priority,
       );
 
-      expect(added, isNull);
-      expect(vm.error, isNotNull);
+      expect(added, isNotNull);
+      expect(vm.error, isNull);
       expect(vm.tree.roots.map((n) => n.id), ['root']);
-      expect(ids(vm.tree.nodes), {'root'});
-      expect(ids(await store.load('alice')), {'root'});
+      expect(ids(vm.tree.nodes), {'root', added!.id});
+      expect(ids(await store.load('alice')), {'root', added.id});
+      expect(remote.nodes.keys, ['root']);
     });
   });
+}
+
+class _BrokenWriteStore extends NodeCacheStore {
+  _BrokenWriteStore(super.db);
+
+  @override
+  Future<void> putAll(String userId, List<PriorityNode> nodes) async =>
+      throw StateError('disk full');
 }

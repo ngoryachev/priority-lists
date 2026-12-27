@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/services/clipboard_service.dart';
+import '../../data/services/sync_service.dart';
 import '../../domain/models/activity_event.dart';
 import '../../domain/repositories/activity_filter_repository.dart';
 import '../../domain/repositories/activity_log_repository.dart';
 import '../view_models/activity_log_view_model.dart';
 import '../widgets/centered_body.dart';
+import '../widgets/sync_status_indicator.dart';
 
 /// Read-only history of everything the user changed, newest first and grouped
 /// by day, with a per-day "copy" that produces a plain-text recap to paste
@@ -25,6 +27,7 @@ class ActivityLogScreen extends StatefulWidget {
   static Route<void> route(BuildContext context) {
     final repository = context.read<ActivityLogRepository>();
     final filter = context.read<ActivityFilterRepository?>();
+    final sync = context.read<SyncService?>();
     return MaterialPageRoute<void>(
       settings: const RouteSettings(name: '/history'),
       builder: (_) => MultiProvider(
@@ -32,6 +35,7 @@ class ActivityLogScreen extends StatefulWidget {
           Provider<ActivityLogRepository>.value(value: repository),
           if (filter != null)
             Provider<ActivityFilterRepository>.value(value: filter),
+          if (sync != null) Provider<SyncService>.value(value: sync),
         ],
         child: const ActivityLogScreen(),
       ),
@@ -72,6 +76,7 @@ class _ActivityLogScreenState extends State<ActivityLogScreen> {
           appBar: AppBar(
             title: const Text('History'),
             actions: [
+              const SyncStatusIndicator(),
               PopupMenuButton<int>(
                 icon: const Icon(Icons.date_range),
                 tooltip: 'Period',

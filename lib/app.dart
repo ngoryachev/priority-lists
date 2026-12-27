@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:sembast/sembast.dart' show Database;
 
-import 'data/local/node_cache_store.dart';
 import 'data/repositories/in_memory_activity_filter_repository.dart';
 import 'data/services/auth_service.dart';
 import 'domain/repositories/activity_filter_repository.dart';
@@ -39,9 +39,10 @@ class PriorityListsApp extends StatelessWidget {
   /// filter is forgotten when the app closes.
   final ActivityFilterRepository? activityFilterRepository;
 
-  /// This device's copy of the tree, so it opens without network. Optional:
-  /// without it the tree is read from the server only.
-  final NodeCacheStore? nodeCache;
+  /// This device's database: the cached tree, so it opens without network,
+  /// and the outbox of writes not yet sent. Optional: without it the tree is
+  /// read from and written to the server only.
+  final Database? localDatabase;
 
   const PriorityListsApp({
     super.key,
@@ -52,7 +53,7 @@ class PriorityListsApp extends StatelessWidget {
     this.priorityFilterRepository,
     this.priorityFilterCache,
     this.activityFilterRepository,
-    this.nodeCache,
+    this.localDatabase,
   });
 
   @override
@@ -105,7 +106,7 @@ class PriorityListsApp extends StatelessWidget {
         ),
         home: AuthGate(
           localRepository: localRepository,
-          nodeCache: nodeCache,
+          localDatabase: localDatabase,
         ),
       ),
     );

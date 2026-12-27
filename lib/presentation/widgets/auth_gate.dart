@@ -1,13 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:sembast/sembast.dart' show Database;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../data/local/node_cache_store.dart';
+import '../../data/local/outbox_store.dart';
 import '../../data/repositories/caching_priority_node_repository.dart';
+import '../../data/repositories/queued_activity_log_repository.dart';
 import '../../data/repositories/supabase_activity_log_repository.dart';
 import '../../data/repositories/supabase_priority_node_repository.dart';
 import '../../data/services/activity_logger.dart';
 import '../../data/services/migration_service.dart';
+import '../../data/services/sync_service.dart';
 import '../../domain/repositories/activity_log_repository.dart';
 import '../../domain/repositories/priority_node_repository.dart';
 import '../screens/login_screen.dart';
@@ -19,11 +23,16 @@ import '../view_models/node_tree_view_model.dart';
 class AuthGate extends StatelessWidget {
   final PriorityNodeRepository localRepository;
 
-  /// This device's copy of the tree. Optional: without it the tree is read
-  /// straight from the server, as before, and nothing opens offline.
-  final NodeCacheStore? nodeCache;
+  /// This device's database: the cached tree and the outbox of unsent
+  /// writes. Optional: without it the tree is read from and written straight
+  /// to the server, as before, and nothing works offline.
+  final Database? localDatabase;
 
-  const AuthGate({super.key, required this.localRepository, this.nodeCache});
+  const AuthGate({
+    super.key,
+    required this.localRepository,
+    this.localDatabase,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +60,7 @@ class AuthGate extends StatelessWidget {
       userId: userId,
       client: client,
       localRepository: localRepository,
-      nodeCache: nodeCache,
+      localDatabase: localDatabase,
     );
   }
 }
@@ -62,14 +71,14 @@ class _SignedIn extends StatefulWidget {
   final String userId;
   final SupabaseClient client;
   final PriorityNodeRepository localRepository;
-  final NodeCacheStore? nodeCache;
+  final Database? localDatabase;
 
   const _SignedIn({
     super.key,
     required this.userId,
     required this.client,
     required this.localRepository,
-    required this.nodeCache,
+    required this.localDatabase,
   });
 
   @override
@@ -79,24 +88,64 @@ class _SignedIn extends StatefulWidget {
 class _SignedInState extends State<_SignedIn> {
   late final SupabasePriorityNodeRepository _supabaseRepository =
       SupabasePriorityNodeRepository(widget.client);
-  late final ActivityLogRepository _activityLog =
+  late final SupabaseActivityLogRepository _supabaseActivityLog =
       SupabaseActivityLogRepository(widget.client);
 
-  /// What the tree is read through: the caching wrapper when there is a
-  /// cache, the server alone otherwise.
-  late final PriorityNodeRepository _repository = switch (widget.nodeCache) {
-    final cache? => CachingPriorityNodeRepository(
-        remote: _supabaseRepository,
-        store: cache,
-        userId: widget.userId,
-      ),
-    null => _supabaseRepository,
-  };
+  /// Sends this user's outbox. Null without a local database.
+  SyncService? _sync;
+  AppLifecycleListener? _lifecycle;
+
+  /// What the tree is read and written through: the caching wrapper (writes
+  /// go to the cache and the outbox) when there is a local database, the
+  /// server alone otherwise.
+  late final PriorityNodeRepository _repository;
+
+  /// Likewise for the log: appends go through the outbox when there is one.
+  late final ActivityLogRepository _activityLog;
+
+  @override
+  void initState() {
+    super.initState();
+    final db = widget.localDatabase;
+    if (db == null) {
+      _repository = _supabaseRepository;
+      _activityLog = _supabaseActivityLog;
+      return;
+    }
+    final sync = SyncService(
+      userId: widget.userId,
+      outbox: OutboxStore(db),
+      nodeRemote: _supabaseRepository,
+      logRemote: _supabaseActivityLog,
+      // Read before every send: an operation is only ever sent in the session
+      // of the user who made it.
+      currentUserId: () => widget.client.auth.currentUser?.id,
+    );
+    _sync = sync;
+    _repository = CachingPriorityNodeRepository(
+      remote: _supabaseRepository,
+      store: NodeCacheStore(db),
+      userId: widget.userId,
+      sync: sync,
+    );
+    _activityLog = QueuedActivityLogRepository(
+      remote: _supabaseActivityLog,
+      sync: sync,
+    );
+    // Back in the foreground: the network may well be back too.
+    _lifecycle = AppLifecycleListener(onResume: sync.kick);
+    // Whatever this user left unsent last time (also before a sign-out).
+    sync.start();
+  }
 
   @override
   void dispose() {
     final repository = _repository;
     if (repository is CachingPriorityNodeRepository) repository.close();
+    _lifecycle?.dispose();
+    // The outbox and the unsent list stay in the database for this user's
+    // next sign-in.
+    _sync?.dispose();
     super.dispose();
   }
 
@@ -105,7 +154,8 @@ class _SignedInState extends State<_SignedIn> {
     final repository = _repository;
     return MigrationGate(
       // Migration talks to the server directly: it must see the server's
-      // tree, never the cache's.
+      // tree, never the cache's, and its one-time seeding stays online-only
+      // rather than going through the outbox.
       migrate: () => MigrationService(
         localRepository: widget.localRepository,
         remoteRepository: _supabaseRepository,
@@ -114,6 +164,7 @@ class _SignedInState extends State<_SignedIn> {
         providers: [
           Provider<PriorityNodeRepository>.value(value: repository),
           Provider<ActivityLogRepository>.value(value: _activityLog),
+          Provider<SyncService?>.value(value: _sync),
           ChangeNotifierProvider(
             create: (_) => NodeTreeViewModel(
               repository,

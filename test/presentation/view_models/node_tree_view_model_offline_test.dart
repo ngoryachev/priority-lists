@@ -29,10 +29,12 @@ void main() {
   final role = node('role', priority: Priority.critical);
 
   ({CachingPriorityNodeRepository repo, NodeTreeViewModel vm}) build() {
+    final sync = fakeSync(db, remote: remote);
     final repo = CachingPriorityNodeRepository(
       remote: remote,
       store: store,
       userId: 'alice',
+      sync: sync,
     );
     final vm = NodeTreeViewModel(
       repo,
@@ -41,6 +43,7 @@ void main() {
     );
     addTearDown(() async {
       vm.dispose();
+      sync.dispose();
       await repo.close();
     });
     return (repo: repo, vm: vm);
