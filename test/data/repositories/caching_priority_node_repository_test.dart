@@ -164,13 +164,15 @@ void main() {
     test('a write does not wait for the server', () async {
       await store.replaceAll('alice', [node('a')]);
       final repo = wrapper();
-      remote.holdWrite = Completer<void>();
+      final hold = remote.holdWrite = Completer<void>();
 
       await repo.saveNode(node('b'));
 
       expect(ids(await store.load('alice')), {'a', 'b'});
       expect(remote.writeLog, isEmpty, reason: 'the send is still held');
-      remote.holdWrite?.complete();
+      // Released, so no request is left running into the next test.
+      hold.complete();
+      await sync.whenIdle();
     });
 
     test('a write the server refuses stays local and is set aside after the '

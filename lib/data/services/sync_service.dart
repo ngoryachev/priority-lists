@@ -121,9 +121,9 @@ class SyncService {
   final Duration baseDelay;
   final Duration maxDelay;
 
-  /// How long one send may take before it counts as a network error. A
-  /// request that never answers must not hold the queue forever; resending
-  /// after a timeout is safe, every operation is idempotent.
+  /// How long one send may take before the service shows offline and backs
+  /// off. The request itself is not abandoned: it may still reach the server,
+  /// so nothing else is sent until it settles (see [_stale]).
   final Duration sendTimeout;
 
   /// Checks whether the server is reachable again when there is nothing to
@@ -150,6 +150,19 @@ class SyncService {
   bool _offline = false;
   int _pendingCount = 0;
   int _backoffStep = 0;
+
+  /// A send that outlived [sendTimeout] and is still running. Until it
+  /// settles nothing is sent, neither its operation again nor a later one,
+  /// so the server still sees one operation at a time, in order: a late
+  /// upsert can never land after the delete queued behind it.
+  ({OutboxEntry entry, Future<Object?> outcome})? _stale;
+
+  /// The send in flight for each user, across instances: a service built
+  /// after a sign-out and sign-in waits for the previous one's request.
+  static final Map<String, ({SyncService owner, Future<Object?> outcome})>
+      _inFlight = {};
+
+  static final Object _timedOut = Object();
 
   Timer? _retryTimer;
   bool _retryAfterRefusal = false;
@@ -212,7 +225,8 @@ class SyncService {
   Future<List<OutboxEntry>> pending() => outbox.pending(userId);
 
   /// Tries to send now. A pending network backoff is cut short; a refusal
-  /// backoff is not.
+  /// backoff is not. While a timed-out request is still running, this only
+  /// waits for it.
   void kick() {
     if (_disposed) return;
     if (_retryTimer != null) {
@@ -292,6 +306,20 @@ class SyncService {
   Future<bool> _drainOnce() async {
     while (true) {
       if (_disposed || currentUserId() != userId) return false;
+      // A timed-out request first: whatever it ends with decides what the
+      // head's fate is, before anything else goes out.
+      final stale = _stale;
+      if (stale != null) {
+        final error = await stale.outcome;
+        _stale = null;
+        if (!await _settle(stale.entry, error)) return false;
+        continue;
+      }
+      final other = _inFlight[userId];
+      if (other != null && !identical(other.owner, this)) {
+        await other.outcome;
+        continue;
+      }
       final entry = await outbox.head(userId);
       if (entry == null) {
         await _recount();
@@ -308,64 +336,89 @@ class SyncService {
         _emit();
       }
 
-      Object? error;
-      try {
-        // A timeout is a TimeoutException, i.e. a network error: the
-        // operation stays at the head and is resent after the backoff.
-        await _send(entry.op).timeout(sendTimeout);
-      } catch (e) {
-        error = e;
+      final outcome = _attempt(entry.op);
+      final settled =
+          await outcome.timeout(sendTimeout, onTimeout: () => _timedOut);
+      if (identical(settled, _timedOut)) {
+        // Not abandoned: it may still reach the server. Wait for it before
+        // sending anything else, and look again as soon as it settles.
+        _stale = (entry: entry, outcome: outcome);
+        outcome.then((_) => kick());
+        if (_disposed) return false;
+        _offline = true;
+        _scheduleRetry(afterRefusal: false);
+        return false;
       }
-      final kind = error == null
-          ? SyncErrorKind.success
-          : classifySyncError(error, isLog: entry.op is AppendLogOp);
+      if (!await _settle(entry, settled)) return false;
+    }
+  }
 
-      if (kind == SyncErrorKind.success) {
-        // The server has it, even if this service was disposed meanwhile.
-        await outbox.remove(userId, entry.key);
-        _refusals.remove(entry.key);
+  /// Starts sending [op]. The future completes with null when the server
+  /// confirmed it and with the error otherwise; it never fails.
+  Future<Object?> _attempt(OutboxOp op) {
+    final outcome = Future.sync(() => _send(op))
+        .then<Object?>((_) => null, onError: (Object e) => e);
+    _inFlight[userId] = (owner: this, outcome: outcome);
+    outcome.whenComplete(() {
+      if (identical(_inFlight[userId]?.outcome, outcome)) {
+        _inFlight.remove(userId);
+      }
+    });
+    return outcome;
+  }
+
+  /// Applies the outcome of sending [entry] ([error] is null on success):
+  /// true to go on with the next operation, false to stop draining.
+  Future<bool> _settle(OutboxEntry entry, Object? error) async {
+    final kind = error == null
+        ? SyncErrorKind.success
+        : classifySyncError(error, isLog: entry.op is AppendLogOp);
+
+    if (kind == SyncErrorKind.success) {
+      // The server has it, even if this service was disposed meanwhile.
+      await outbox.remove(userId, entry.key);
+      _refusals.remove(entry.key);
+      _offline = false;
+      _backoffStep = 0;
+      await _recount();
+      return true;
+    }
+    if (_disposed) return false;
+
+    switch (kind) {
+      case SyncErrorKind.network:
+      case SyncErrorKind.transient:
+        _offline = kind == SyncErrorKind.network;
+        _scheduleRetry(afterRefusal: false);
+        return false;
+      case SyncErrorKind.refusal:
+        // The server answered, so it is reachable.
         _offline = false;
+        final attempts = (_refusals[entry.key] ?? 0) + 1;
+        _refusals[entry.key] = attempts;
+        if (attempts < maxRefusalAttempts) {
+          _scheduleRetry(afterRefusal: true);
+          return false;
+        }
+        _refusals.remove(entry.key);
+        developer.log(
+          'Server refused outbox operation ${entry.key} '
+          '(${entry.op.type}) $attempts times, moved to unsent: $error',
+          name: 'SyncService',
+          level: 900,
+        );
+        await outbox.moveToUnsent(
+          userId,
+          entry.key,
+          error: '$error',
+          failedAt: now(),
+          attempts: attempts,
+        );
         _backoffStep = 0;
         await _recount();
-        continue;
-      }
-      if (_disposed) return false;
-
-      switch (kind) {
-        case SyncErrorKind.network:
-        case SyncErrorKind.transient:
-          _offline = kind == SyncErrorKind.network;
-          _scheduleRetry(afterRefusal: false);
-          return false;
-        case SyncErrorKind.refusal:
-          // The server answered, so it is reachable.
-          _offline = false;
-          final attempts = (_refusals[entry.key] ?? 0) + 1;
-          _refusals[entry.key] = attempts;
-          if (attempts < maxRefusalAttempts) {
-            _scheduleRetry(afterRefusal: true);
-            return false;
-          }
-          _refusals.remove(entry.key);
-          developer.log(
-            'Server refused outbox operation ${entry.key} '
-            '(${entry.op.type}) $attempts times, moved to unsent: $error',
-            name: 'SyncService',
-            level: 900,
-          );
-          await outbox.moveToUnsent(
-            userId,
-            entry.key,
-            error: '$error',
-            failedAt: now(),
-            attempts: attempts,
-          );
-          _backoffStep = 0;
-          await _recount();
-          continue;
-        case SyncErrorKind.success:
-          continue;
-      }
+        return true;
+      case SyncErrorKind.success:
+        return true;
     }
   }
 

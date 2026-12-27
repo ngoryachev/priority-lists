@@ -193,49 +193,153 @@ void main() {
     expect(remote.writeLog, ['save:after']);
   });
 
-  test('a send that never answers times out: the op stays at the head, '
-      'offline, and is resent; a late answer leaves no duplicate', () async {
-    final sync = service(sendTimeout: const Duration(milliseconds: 20));
-    final stalled = Completer<void>();
-    remote.holdWrite = stalled;
-    await sync.enqueue(SaveNodeOp(node('a')));
-    await sync.whenIdle();
+  group('a send that outlives the timeout', () {
+    test('shows offline, keeps the op at the head and is waited for, not '
+        'resent; once it lands the op is confirmed', () async {
+      final sync = service(sendTimeout: const Duration(milliseconds: 20));
+      final stalled = Completer<void>();
+      remote.holdWrite = stalled;
+      await sync.enqueue(SaveNodeOp(node('a')));
+      await sync.whenIdle();
 
-    expect(sync.status.value, SyncStatus.offline);
-    expect(await queued(), 1);
-    expect(sync.retryScheduled, isTrue);
+      expect(sync.status.value, SyncStatus.offline);
+      expect(await queued(), 1);
+      expect(sync.retryScheduled, isTrue);
 
-    sync.kick();
-    await sync.whenIdle();
-    expect(remote.writeLog, ['save:a']);
-    expect(await queued(), 0);
-    expect(sync.status.value, SyncStatus.synced);
+      // Neither a kick nor the backoff sends anything while it runs.
+      sync.kick();
+      await pumpEventQueue();
+      scheduler.fireAll();
+      await pumpEventQueue();
+      expect(remote.writes, 1);
+      expect(sync.status.value, SyncStatus.offline);
 
-    // The stalled first request finally lands: same row, nothing else.
-    stalled.complete();
-    await pumpEventQueue();
-    expect(remote.writeLog, ['save:a', 'save:a']);
-    expect(remote.nodes.keys, ['a']);
-    expect(await queued(), 0);
-  });
+      stalled.complete();
+      await sync.whenIdle();
+      expect(remote.writeLog, ['save:a'], reason: 'confirmed, not resent');
+      expect(remote.writes, 1);
+      expect(await queued(), 0);
+      expect(sync.status.value, SyncStatus.synced);
+    });
 
-  test('a log append that never answers times out and is resent without a '
-      'duplicate row', () async {
-    final sync = service(sendTimeout: const Duration(milliseconds: 20));
-    final stalled = Completer<void>();
-    logRemote.holdAppend = stalled;
-    await sync.enqueue(AppendLogOp(event('e')));
-    await sync.whenIdle();
-    expect(sync.status.value, SyncStatus.offline);
-    expect(await queued(), 1);
+    test('a late upsert of X lands before the delete of X queued behind it, '
+        'so X stays deleted', () async {
+      final sync = service(sendTimeout: const Duration(milliseconds: 20));
+      remote.nodes['root'] = node('root');
+      final stalled = Completer<void>();
+      remote.holdWrite = stalled;
+      await sync.enqueue(SaveNodeOp(node('x', parentId: 'root')));
+      await sync.enqueue(const DeleteNodeOp('x'));
+      await sync.whenIdle();
+      expect(sync.status.value, SyncStatus.offline);
 
-    await fireRetry(sync);
-    stalled.complete();
-    await pumpEventQueue();
+      // Time passes: retries and kicks come and go, the delete waits.
+      for (var i = 0; i < 3; i++) {
+        scheduler.fireAll();
+        sync.kick();
+        await pumpEventQueue();
+      }
+      expect(remote.writes, 1, reason: 'only the original upsert went out');
+      expect(remote.writeLog, isEmpty);
 
-    expect(logRemote.rows.keys, ['e']);
-    expect(logRemote.appendLog, ['e']);
-    expect(await queued(), 0);
+      // The original upsert finally applies; only then the delete goes.
+      stalled.complete();
+      await sync.whenIdle();
+      expect(remote.writeLog, ['save:x', 'delete:x']);
+      expect(remote.nodes.keys, ['root']);
+      expect(await queued(), 0);
+    });
+
+    test('a timed-out request that then fails is handled like any failure: '
+        'the head is retried and the order is kept', () async {
+      final sync = service(sendTimeout: const Duration(milliseconds: 20));
+      final stalled = Completer<void>();
+      remote.holdWrite = stalled;
+      await sync.enqueue(SaveNodeOp(node('x')));
+      await sync.enqueue(const DeleteNodeOp('x'));
+      await sync.whenIdle();
+
+      // It fails with a network error after the timeout.
+      remote.offline = true;
+      stalled.complete();
+      await pumpEventQueue();
+      await sync.whenIdle();
+      expect(remote.writeLog, isEmpty);
+      expect(await queued(), 2);
+      expect(sync.status.value, SyncStatus.offline);
+      expect(sync.retryScheduled, isTrue);
+
+      remote.offline = false;
+      await fireRetry(sync);
+      expect(remote.writeLog, ['save:x', 'delete:x']);
+      expect(remote.nodes, isEmpty);
+    });
+
+    test('a timed-out request refused by the server counts as a refusal',
+        () async {
+      final sync = service(sendTimeout: const Duration(milliseconds: 20));
+      final stalled = Completer<void>();
+      remote
+        ..holdWrite = stalled
+        ..failNext.add(postgrestError('42501'));
+      await sync.enqueue(SaveNodeOp(node('x')));
+      await sync.whenIdle();
+
+      stalled.complete();
+      await pumpEventQueue();
+      await sync.whenIdle();
+      expect(sync.status.value, SyncStatus.unsent,
+          reason: 'the server answered: not offline');
+      expect(await queued(), 1);
+
+      await fireRetry(sync);
+      expect(remote.writeLog, ['save:x']);
+      expect(await queued(), 0);
+    });
+
+    test('a log append that outlives the timeout is waited for and written '
+        'once', () async {
+      final sync = service(sendTimeout: const Duration(milliseconds: 20));
+      final stalled = Completer<void>();
+      logRemote.holdAppend = stalled;
+      await sync.enqueue(AppendLogOp(event('e')));
+      await sync.enqueue(SaveNodeOp(node('after')));
+      await sync.whenIdle();
+      expect(sync.status.value, SyncStatus.offline);
+
+      scheduler.fireAll();
+      await pumpEventQueue();
+      expect(remote.writes, 0, reason: 'the next op waits');
+
+      stalled.complete();
+      await sync.whenIdle();
+      expect(logRemote.appendLog, ['e']);
+      expect(logRemote.appends, 1);
+      expect(remote.writeLog, ['save:after']);
+      expect(await queued(), 0);
+    });
+
+    test("a new service for the same user waits for the previous one's "
+        'request', () async {
+      final first = service(sendTimeout: const Duration(milliseconds: 20));
+      final stalled = Completer<void>();
+      remote.holdWrite = stalled;
+      await first.enqueue(SaveNodeOp(node('x')));
+      await first.enqueue(const DeleteNodeOp('x'));
+      await first.whenIdle();
+      first.dispose();
+
+      final second = service();
+      await second.start();
+      await pumpEventQueue();
+      expect(remote.writes, 1, reason: 'the old upsert is still running');
+
+      stalled.complete();
+      await second.whenIdle();
+      expect(remote.writeLog.last, 'delete:x');
+      expect(remote.nodes, isEmpty);
+      expect(await queued(), 0);
+    });
   });
 
   test('a refusal is retried, then set aside after three attempts, and the '
