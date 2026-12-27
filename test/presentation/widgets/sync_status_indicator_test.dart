@@ -67,6 +67,14 @@ void main() {
     expect(find.byTooltip('Offline — changes saved on this device'),
         findsOneWidget);
 
+    // Back online (a refresh got through): syncing shows while sending.
+    await tester.runAsync(() async {
+      sync.reportRefresh(reachable: true);
+      await sync.whenIdle();
+    });
+    await tester.pump();
+    expectOnly(null);
+
     final hold = Completer<void>();
     remote.holdWrite = hold;
     await tester.runAsync(() async {

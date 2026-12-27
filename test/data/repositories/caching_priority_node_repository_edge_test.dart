@@ -99,6 +99,31 @@ void main() {
     expect(await OutboxStore(db).pendingCount('alice'), 0);
   });
 
+  test('the cache write and the outbox append commit together: a failed '
+      'append leaves the cache unchanged', () async {
+    await store.replaceAll('alice', [node('a'), node('kid', parentId: 'a')]);
+    final sync = fakeSync(db, remote: remote, outbox: _FailingOutbox(db));
+    addTearDown(sync.dispose);
+    final repo = CachingPriorityNodeRepository(
+      remote: remote,
+      store: store,
+      userId: 'alice',
+      sync: sync,
+    );
+    addTearDown(repo.close);
+
+    await expectLater(repo.saveNode(node('b')), throwsStateError);
+    await expectLater(repo.saveNodes([node('a', title: 'A2')]),
+        throwsStateError);
+    await expectLater(repo.deleteNode('a'), throwsStateError);
+
+    final cached = await store.load('alice');
+    expect(ids(cached), {'a', 'kid'});
+    expect(cached.firstWhere((n) => n.id == 'a').title, 'a');
+    expect(await OutboxStore(db).pendingCount('alice'), 0);
+    expect(remote.writes, 0);
+  });
+
   group('NodeTreeViewModel over the real wrapper', () {
     test('another device emptying the tree reaches the screen without the '
         'default role being written', () async {
@@ -151,6 +176,28 @@ class _BrokenWriteStore extends NodeCacheStore {
   _BrokenWriteStore(super.db);
 
   @override
-  Future<void> putAll(String userId, List<PriorityNode> nodes) async =>
+  Future<void> putAllIn(
+    Transaction txn,
+    String userId,
+    List<PriorityNode> nodes,
+  ) async =>
       throw StateError('disk full');
+}
+
+/// An outbox whose append fails after the cache write in the same
+/// transaction.
+class _FailingOutbox extends OutboxStore {
+  _FailingOutbox(super.db);
+
+  @override
+  Future<int> enqueue(
+    String userId,
+    OutboxOp op, {
+    DateTime? queuedAt,
+    Future<void> Function(Transaction txn)? alongWith,
+  }) =>
+      super.enqueue(userId, op, queuedAt: queuedAt, alongWith: (txn) async {
+        await alongWith?.call(txn);
+        throw StateError('outbox write failed');
+      });
 }

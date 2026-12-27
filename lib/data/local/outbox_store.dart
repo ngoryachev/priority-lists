@@ -183,11 +183,28 @@ class OutboxStore {
   }
 
   /// Appends [op] to the end of [userId]'s queue and returns its key.
-  Future<int> enqueue(String userId, OutboxOp op, {DateTime? queuedAt}) =>
-      _outbox(userId).add(_db, {
-        ...op.toJson(),
-        'queuedAt': (queuedAt ?? DateTime.now()).toUtc().toIso8601String(),
-      });
+  ///
+  /// [alongWith], when given, runs in the same transaction before the append
+  /// (the local cache write the operation mirrors): both commit or neither
+  /// does, so a crash or a failure in between can never leave an edit in the
+  /// cache that the outbox will not send. It must write to this database.
+  Future<int> enqueue(
+    String userId,
+    OutboxOp op, {
+    DateTime? queuedAt,
+    Future<void> Function(Transaction txn)? alongWith,
+  }) {
+    final store = _outbox(userId);
+    final value = {
+      ...op.toJson(),
+      'queuedAt': (queuedAt ?? DateTime.now()).toUtc().toIso8601String(),
+    };
+    if (alongWith == null) return store.add(_db, value);
+    return _db.transaction((txn) async {
+      await alongWith(txn);
+      return store.add(txn, value);
+    });
+  }
 
   /// The oldest queued operation of [userId], or null when the queue is
   /// empty. A record that cannot be decoded is moved to the unsent list on

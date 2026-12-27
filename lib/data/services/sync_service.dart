@@ -3,6 +3,7 @@ import 'dart:developer' as developer;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:sembast/sembast.dart' show Transaction;
 import 'package:supabase_flutter/supabase_flutter.dart'
     show AuthException, PostgrestException;
 
@@ -19,7 +20,9 @@ enum SyncStatus {
   /// The last attempt to reach the server failed with a network error.
   offline,
 
-  /// The outbox is being sent right now.
+  /// The outbox is being sent right now. While the last attempt hit a
+  /// network error, a retry still shows [offline], so the icon does not
+  /// flicker on every attempt.
   syncing,
 
   /// Changes are waiting in the outbox, or some were refused for good.
@@ -118,6 +121,11 @@ class SyncService {
   final Duration baseDelay;
   final Duration maxDelay;
 
+  /// How long one send may take before it counts as a network error. A
+  /// request that never answers must not hold the queue forever; resending
+  /// after a timeout is safe, every operation is idempotent.
+  final Duration sendTimeout;
+
   /// Checks whether the server is reachable again when there is nothing to
   /// send (the caching repository's background refresh, which reports back
   /// through [reportRefresh]). Without it, "offline" would only clear on the
@@ -158,6 +166,7 @@ class SyncService {
     this.maxRefusalAttempts = 3,
     this.baseDelay = const Duration(seconds: 1),
     this.maxDelay = const Duration(seconds: 60),
+    this.sendTimeout = const Duration(seconds: 30),
   });
 
   /// What the indicator shows; see [SyncStatus].
@@ -186,9 +195,13 @@ class SyncService {
   }
 
   /// Appends [op] to the outbox and starts sending. Returns once the
-  /// operation is stored durably, not when the server has it.
-  Future<void> enqueue(OutboxOp op) async {
-    await outbox.enqueue(userId, op, queuedAt: now());
+  /// operation is stored durably, not when the server has it. [alongWith]
+  /// runs in the same transaction (see [OutboxStore.enqueue]).
+  Future<void> enqueue(
+    OutboxOp op, {
+    Future<void> Function(Transaction txn)? alongWith,
+  }) async {
+    await outbox.enqueue(userId, op, queuedAt: now(), alongWith: alongWith);
     if (_disposed) return;
     // The operation is stored: from here on nothing may fail the write.
     await _recountSafely();
@@ -297,7 +310,9 @@ class SyncService {
 
       Object? error;
       try {
-        await _send(entry.op);
+        // A timeout is a TimeoutException, i.e. a network error: the
+        // operation stays at the head and is resent after the backoff.
+        await _send(entry.op).timeout(sendTimeout);
       } catch (e) {
         error = e;
       }
@@ -409,10 +424,10 @@ class SyncService {
 
   void _emit() {
     if (_disposed) return;
-    _status.value = _sending
-        ? SyncStatus.syncing
-        : _offline
-            ? SyncStatus.offline
+    _status.value = _offline
+        ? SyncStatus.offline
+        : _sending
+            ? SyncStatus.syncing
             : _pendingCount > 0 || _unsentCount.value > 0
                 ? SyncStatus.unsent
                 : SyncStatus.synced;

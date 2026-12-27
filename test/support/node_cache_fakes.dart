@@ -11,7 +11,7 @@ import 'package:priority_lists/domain/models/priority_node.dart';
 import 'package:priority_lists/domain/repositories/activity_log_repository.dart';
 import 'package:priority_lists/domain/repositories/priority_node_repository.dart';
 import 'package:http/http.dart' show ClientException;
-import 'package:sembast/sembast.dart' show Database;
+import 'package:sembast/sembast.dart' show Database, Transaction;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 PriorityNode node(
@@ -177,9 +177,15 @@ class FakeLogRemote implements ActivityLogRepository {
   bool duplicatesThrow = false;
   int appends = 0;
 
+  /// When set, the next append waits for it before doing anything.
+  Completer<void>? holdAppend;
+
   @override
   Future<void> append(ActivityEvent event) async {
     appends++;
+    final hold = holdAppend;
+    holdAppend = null;
+    if (hold != null) await hold.future;
     if (offline) throw FakeRemote.offlineError;
     if (failNext.isNotEmpty) throw failNext.removeAt(0);
     if (rows.containsKey(event.id)) {
@@ -269,6 +275,7 @@ SyncService fakeSync(
   String? Function()? currentUserId,
   FakeScheduler? scheduler,
   OutboxStore? outbox,
+  Duration sendTimeout = const Duration(seconds: 30),
 }) {
   final sched = scheduler ?? FakeScheduler();
   return SyncService(
@@ -279,11 +286,13 @@ SyncService fakeSync(
     currentUserId: currentUserId ?? () => userId,
     now: () => DateTime.utc(2026, 6, 1),
     timer: sched.call,
+    sendTimeout: sendTimeout,
   );
 }
 
-/// A cache whose `putAll`, `replaceAll` and `deleteSubtree` can be held or
-/// hooked, to land a local write at a precise point of a refresh.
+/// A cache whose local writes (`putAllIn`, `deleteSubtreeIn`) and
+/// `replaceAll` can be held or hooked, to land a local write at a precise
+/// point of a refresh.
 class HookedNodeCacheStore extends NodeCacheStore {
   /// Runs once, right after a `replaceAll` commit and before its caller sees
   /// the result.
@@ -292,7 +301,8 @@ class HookedNodeCacheStore extends NodeCacheStore {
   /// Runs once, right before a `replaceAll` starts its transaction.
   void Function()? beforeReplace;
 
-  /// When set, the next `putAll` or `deleteSubtree` waits for it.
+  /// When set, the next `putAllIn` or `deleteSubtreeIn` waits for it (inside
+  /// the write's transaction; reads are not blocked by it).
   Completer<void>? writeGate;
 
   /// `replaceAll` calls whose `onlyIf` said no.
@@ -307,15 +317,19 @@ class HookedNodeCacheStore extends NodeCacheStore {
   }
 
   @override
-  Future<void> putAll(String userId, List<PriorityNode> nodes) async {
+  Future<void> putAllIn(
+    Transaction txn,
+    String userId,
+    List<PriorityNode> nodes,
+  ) async {
     await _gate();
-    await super.putAll(userId, nodes);
+    await super.putAllIn(txn, userId, nodes);
   }
 
   @override
-  Future<void> deleteSubtree(String userId, String id) async {
+  Future<void> deleteSubtreeIn(Transaction txn, String userId, String id) async {
     await _gate();
-    await super.deleteSubtree(userId, id);
+    await super.deleteSubtreeIn(txn, userId, id);
   }
 
   @override

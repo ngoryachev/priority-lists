@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer' as developer;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:sembast/sembast.dart' show Transaction;
 
 import '../../domain/models/priority_node.dart';
 import '../../domain/repositories/priority_node_repository.dart';
@@ -22,9 +23,9 @@ import '../services/sync_service.dart';
 /// - Before a server tree replaces the cache or is pushed, the operations
 ///   still waiting in [sync]'s outbox are laid over it ([applyPending]), so a
 ///   refresh never takes back an edit the server has not received yet.
-/// - Writes go to the cache, then to the durable outbox, and return; [sync]
-///   sends them to the server in the background. Only a failure of the local
-///   database fails a write.
+/// - Writes go to the cache and the durable outbox in one transaction, and
+///   return; [sync] sends them to the server in the background. Only a
+///   failure of the local database fails a write, and then neither changed.
 /// - Every refresh tells [sync] whether the server was reachable.
 /// - Everything is scoped to [userId], fixed at construction: the wrapper
 ///   never reads or writes another user's cache.
@@ -110,19 +111,19 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
 
   @override
   Future<void> saveNode(PriorityNode node) => _write(
-        () => store.putAll(userId, [node]),
+        (txn) => store.putAllIn(txn, userId, [node]),
         SaveNodeOp(node),
       );
 
   @override
   Future<void> saveNodes(List<PriorityNode> nodes) => _write(
-        () => store.putAll(userId, nodes),
+        (txn) => store.putAllIn(txn, userId, nodes),
         SaveNodesOp(nodes),
       );
 
   @override
   Future<void> deleteNode(String id) => _write(
-        () => store.deleteSubtree(userId, id),
+        (txn) => store.deleteSubtreeIn(txn, userId, id),
         DeleteNodeOp(id),
       );
 
@@ -137,14 +138,17 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
     await _updates.close();
   }
 
-  Future<void> _write(Future<void> Function() local, OutboxOp op) async {
+  Future<void> _write(
+    Future<void> Function(Transaction txn) local,
+    OutboxOp op,
+  ) async {
     _writeSeq++;
     _writesInFlight++;
     try {
-      // The cache first, so the edit is on screen and survives a restart even
-      // before the server hears of it; then the outbox, which sends it.
-      await local();
-      await sync.enqueue(op);
+      // The cache and the outbox in one transaction: the edit is on screen
+      // and survives a restart, and it is queued for the server, or neither.
+      // [store] and the outbox share one database.
+      await sync.enqueue(op, alongWith: local);
     } finally {
       _writesInFlight--;
       _writeSeq++;

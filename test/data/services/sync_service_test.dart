@@ -27,6 +27,7 @@ void main() {
   SyncService service({
     String userId = 'alice',
     String? Function()? currentUserId,
+    Duration sendTimeout = const Duration(seconds: 30),
   }) {
     final sync = fakeSync(
       db,
@@ -35,6 +36,7 @@ void main() {
       userId: userId,
       currentUserId: currentUserId,
       scheduler: scheduler,
+      sendTimeout: sendTimeout,
     );
     addTearDown(sync.dispose);
     return sync;
@@ -189,6 +191,51 @@ void main() {
     expect(await queued(), 0);
     expect(await OutboxStore(db).unsentCount('alice'), 0);
     expect(remote.writeLog, ['save:after']);
+  });
+
+  test('a send that never answers times out: the op stays at the head, '
+      'offline, and is resent; a late answer leaves no duplicate', () async {
+    final sync = service(sendTimeout: const Duration(milliseconds: 20));
+    final stalled = Completer<void>();
+    remote.holdWrite = stalled;
+    await sync.enqueue(SaveNodeOp(node('a')));
+    await sync.whenIdle();
+
+    expect(sync.status.value, SyncStatus.offline);
+    expect(await queued(), 1);
+    expect(sync.retryScheduled, isTrue);
+
+    sync.kick();
+    await sync.whenIdle();
+    expect(remote.writeLog, ['save:a']);
+    expect(await queued(), 0);
+    expect(sync.status.value, SyncStatus.synced);
+
+    // The stalled first request finally lands: same row, nothing else.
+    stalled.complete();
+    await pumpEventQueue();
+    expect(remote.writeLog, ['save:a', 'save:a']);
+    expect(remote.nodes.keys, ['a']);
+    expect(await queued(), 0);
+  });
+
+  test('a log append that never answers times out and is resent without a '
+      'duplicate row', () async {
+    final sync = service(sendTimeout: const Duration(milliseconds: 20));
+    final stalled = Completer<void>();
+    logRemote.holdAppend = stalled;
+    await sync.enqueue(AppendLogOp(event('e')));
+    await sync.whenIdle();
+    expect(sync.status.value, SyncStatus.offline);
+    expect(await queued(), 1);
+
+    await fireRetry(sync);
+    stalled.complete();
+    await pumpEventQueue();
+
+    expect(logRemote.rows.keys, ['e']);
+    expect(logRemote.appendLog, ['e']);
+    expect(await queued(), 0);
   });
 
   test('a refusal is retried, then set aside after three attempts, and the '
@@ -375,7 +422,36 @@ void main() {
     expect(seen.last, SyncStatus.offline);
     expect(seen, contains(SyncStatus.syncing));
 
+    // Retries while the network is still down stay "offline": no flicker.
+    seen.clear();
+    for (var i = 0; i < 2; i++) {
+      scheduler.fireAll();
+      await sync.whenIdle();
+    }
+    sync.kick();
+    await sync.whenIdle();
+    expect(remote.writes, greaterThan(3), reason: 'it did retry');
+    expect(seen, isEmpty);
+    expect(sync.status.value, SyncStatus.offline);
+
+    // The first answer clears offline; the rest of the queue shows syncing.
+    remote.offline = false;
+    final hold2 = Completer<void>();
+    remote.holdWrite = hold2;
+    await sync.enqueue(SaveNodeOp(node('c')));
+    await pumpEventQueue();
+    expect(sync.status.value, SyncStatus.offline,
+        reason: 'the head is in flight but nothing answered yet');
+    hold2.complete();
+    await sync.whenIdle();
+    expect(seen, [SyncStatus.syncing, SyncStatus.synced]);
+    expect(remote.writeLog, ['save:a', 'save:b', 'save:c']);
+
     // A refresh that reached the server clears offline and sends at once.
+    remote.offline = true;
+    await sync.enqueue(SaveNodeOp(node('d')));
+    await sync.whenIdle();
+    expect(sync.status.value, SyncStatus.offline);
     remote.offline = false;
     sync.reportRefresh(reachable: true);
     await sync.whenIdle();
