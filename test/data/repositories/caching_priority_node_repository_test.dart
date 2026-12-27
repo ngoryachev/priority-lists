@@ -228,6 +228,38 @@ void main() {
     });
   });
 
+  test('a refresh cut short after its cache commit is re-emitted once the '
+      'write settles', () async {
+    final hookedStore = _AfterCommitStore(db);
+    await hookedStore.replaceAll('alice', [node('a')]);
+    final slowRemote = _SlowWriteRemote([node('a'), node('other-device')]);
+    final repo = CachingPriorityNodeRepository(
+      remote: slowRemote,
+      store: hookedStore,
+      userId: 'alice',
+    );
+    addTearDown(repo.close);
+    final updates = <List<PriorityNode>>[];
+    repo.serverUpdates.listen(updates.add);
+
+    // A tap lands between the cache commit and the emit.
+    Future<void>? write;
+    hookedStore.afterCommit = () => write = repo.saveNode(node('mine'));
+    await repo.getAllNodes();
+    await repo.pendingRefresh;
+    expect(updates, isEmpty, reason: 'the overlapped result is not emitted');
+    expect(ids(await hookedStore.load('alice')), {'a', 'other-device'});
+
+    // The write finishes; the retry brings the UI up to date even though the
+    // cache already held the other device's node.
+    slowRemote.writeGate.complete();
+    await write;
+    await repo.pendingRefresh;
+    expect(updates.map(ids), [
+      {'a', 'other-device', 'mine'},
+    ]);
+  });
+
   test('only one background refresh runs at a time', () async {
     await store.replaceAll('alice', [node('a')]);
     remote = FakeRemote([node('a')]);
@@ -255,5 +287,26 @@ class _SlowWriteRemote extends FakeRemote {
   Future<void> saveNode(PriorityNode node) async {
     await writeGate.future;
     await super.saveNode(node);
+  }
+}
+
+/// A store that runs [afterCommit] once, right after a successful
+/// `replaceAll` commit and before the caller sees its result.
+class _AfterCommitStore extends NodeCacheStore {
+  void Function()? afterCommit;
+
+  _AfterCommitStore(super.db);
+
+  @override
+  Future<bool> replaceAll(
+    String userId,
+    List<PriorityNode> nodes, {
+    bool Function()? onlyIf,
+  }) async {
+    final changed = await super.replaceAll(userId, nodes, onlyIf: onlyIf);
+    final hook = afterCommit;
+    afterCommit = null;
+    hook?.call();
+    return changed;
   }
 }

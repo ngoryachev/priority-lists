@@ -39,6 +39,16 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
   Future<void>? _refreshing;
   bool _closed = false;
 
+  /// Whether the cache took a server tree that the UI never received: a write
+  /// started between the cache commit and the emit. The UI then lags the
+  /// cache, and later refreshes would see "no change" and stay silent, so the
+  /// tree is emitted on the next refresh even if the cache did not change.
+  bool _uiBehindCache = false;
+
+  /// Set together with [_uiBehindCache]: once the writes settle, one more
+  /// refresh runs to bring the UI up to date.
+  bool _retryAfterWrites = false;
+
   CachingPriorityNodeRepository({
     required this.remote,
     required this.store,
@@ -55,6 +65,9 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
 
   @override
   Future<List<PriorityNode>> getAllNodes() async {
+    // Cleared before the read: the caller receives the cache, so the UI
+    // catches up with it. A commit landing after the read sets it again.
+    _uiBehindCache = false;
     final cached = await _readCache();
     if (cached.isNotEmpty) {
       _startBackgroundRefresh();
@@ -115,12 +128,27 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
     } finally {
       _writesInFlight--;
       _writeSeq++;
+      _maybeRetryAfterWrites();
     }
   }
 
   void _startBackgroundRefresh() {
     if (_refreshing != null || _closed) return;
-    _refreshing = _refresh().whenComplete(() => _refreshing = null);
+    _refreshing = _refresh().whenComplete(() {
+      _refreshing = null;
+      _maybeRetryAfterWrites();
+    });
+  }
+
+  /// Re-runs a refresh a write cut short after its cache commit, once no
+  /// write is in flight. One retry per cut-short refresh, so an offline
+  /// failure does not loop.
+  void _maybeRetryAfterWrites() {
+    if (!_retryAfterWrites || _writesInFlight > 0 || _refreshing != null) {
+      return;
+    }
+    _retryAfterWrites = false;
+    _startBackgroundRefresh();
   }
 
   Future<void> _refresh() async {
@@ -136,7 +164,16 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
         fresh,
         onlyIf: () => _untouchedSince(startSeq),
       );
-      if (!changed || _closed || !_untouchedSince(startSeq)) return;
+      if (_closed) return;
+      if (!_untouchedSince(startSeq)) {
+        if (changed) {
+          _uiBehindCache = true;
+          _retryAfterWrites = true;
+        }
+        return;
+      }
+      if (!changed && !_uiBehindCache) return;
+      _uiBehindCache = false;
       _updates.add(fresh);
     } catch (e) {
       // Offline, or the server refused: the cached tree stays on screen.
