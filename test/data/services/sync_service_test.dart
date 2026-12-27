@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:priority_lists/data/local/outbox_store.dart';
 import 'package:priority_lists/data/services/sync_service.dart';
 import 'package:sembast/sembast_memory.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show AuthException;
 
 import '../../support/node_cache_fakes.dart';
 
@@ -251,7 +252,8 @@ void main() {
       expect(node(FakeRemote.offlineError), SyncErrorKind.network);
       expect(node(TimeoutException('slow')), SyncErrorKind.network);
       for (final code in ['500', '502', '408', '429', 'PGRST000', 'PGRST003',
-          '08006', '53300', '57014', 'XX000', 'null']) {
+          '08006', '53300', '57014', 'XX000', 'null', 'PGRST301', 'PGRST302',
+          'PGRST303', '401']) {
         expect(node(postgrestError(code)), SyncErrorKind.transient,
             reason: code);
       }
@@ -261,9 +263,58 @@ void main() {
             reason: code);
       }
       expect(node(StateError('bug')), SyncErrorKind.refusal);
+      expect(node(const AuthException('Invalid Refresh Token')),
+          SyncErrorKind.transient);
       expect(classifySyncError(postgrestError('23505'), isLog: true),
           SyncErrorKind.success);
     });
+  });
+
+  test('an expired session never sets a valid operation aside', () async {
+    final sync = service();
+    remote.failNext.addAll([
+      const AuthException('refresh failed', statusCode: '500'),
+      postgrestError('PGRST301'),
+      postgrestError('401'),
+      const AuthException('Invalid Refresh Token'),
+    ]);
+    await sync.enqueue(SaveNodeOp(node('a')));
+    await sync.whenIdle();
+    for (var i = 0; i < 4; i++) {
+      await fireRetry(sync);
+    }
+
+    expect(remote.writeLog, ['save:a']);
+    expect(await OutboxStore(db).unsentCount('alice'), 0);
+  });
+
+  test('offline with nothing to send: the probe runs with backoff until the '
+      'server is back, then offline clears', () async {
+    final sync = service();
+    var probes = 0;
+    var reachable = false;
+    sync.probe = () {
+      probes++;
+      sync.reportRefresh(reachable: reachable);
+    };
+    await sync.start();
+    await sync.whenIdle();
+
+    sync.reportRefresh(reachable: false);
+    expect(sync.status.value, SyncStatus.offline);
+    expect(sync.retryScheduled, isTrue);
+
+    await fireRetry(sync);
+    expect(probes, 1);
+    expect(sync.status.value, SyncStatus.offline);
+    expect(sync.retryScheduled, isTrue, reason: 'still probing');
+
+    reachable = true;
+    await fireRetry(sync);
+    expect(probes, 2);
+    expect(sync.status.value, SyncStatus.synced);
+    expect(sync.retryScheduled, isFalse);
+    expect(scheduler.delays, const [Duration(seconds: 1), Duration(seconds: 2)]);
   });
 
   test("user B's service never sends user A's operations", () async {

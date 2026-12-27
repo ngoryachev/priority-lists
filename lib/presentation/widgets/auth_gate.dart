@@ -1,3 +1,5 @@
+import 'dart:developer' as developer;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:sembast/sembast.dart' show Database;
@@ -122,12 +124,16 @@ class _SignedInState extends State<_SignedIn> {
       currentUserId: () => widget.client.auth.currentUser?.id,
     );
     _sync = sync;
-    _repository = CachingPriorityNodeRepository(
+    final caching = CachingPriorityNodeRepository(
       remote: _supabaseRepository,
       store: NodeCacheStore(db),
       userId: widget.userId,
       sync: sync,
     );
+    _repository = caching;
+    // Offline with nothing queued: a background refresh finds out when the
+    // server is back.
+    sync.probe = caching.refreshInBackground;
     _activityLog = QueuedActivityLogRepository(
       remote: _supabaseActivityLog,
       sync: sync,
@@ -135,7 +141,9 @@ class _SignedInState extends State<_SignedIn> {
     // Back in the foreground: the network may well be back too.
     _lifecycle = AppLifecycleListener(onResume: sync.kick);
     // Whatever this user left unsent last time (also before a sign-out).
-    sync.start();
+    sync.start().catchError((Object e) {
+      developer.log('Outbox start failed: $e', name: 'AuthGate', level: 900);
+    });
   }
 
   @override

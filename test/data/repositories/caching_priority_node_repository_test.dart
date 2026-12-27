@@ -289,6 +289,29 @@ void main() {
   });
 
   group('reachability', () {
+    test('a failed refresh with nothing queued is retried until the server '
+        'is back, and offline clears without any write', () async {
+      await store.replaceAll('alice', [node('a')]);
+      remote = FakeRemote([node('a')])..offline = true;
+      final repo = wrapper();
+      sync.probe = repo.refreshInBackground;
+
+      await repo.getAllNodes();
+      await repo.pendingRefresh;
+      expect(sync.status.value, SyncStatus.offline);
+      expect(sync.retryScheduled, isTrue);
+
+      remote.offline = false;
+      scheduler.fireAll();
+      await sync.whenIdle();
+      await repo.pendingRefresh;
+      await sync.whenIdle();
+
+      expect(sync.status.value, SyncStatus.synced);
+      expect(sync.retryScheduled, isFalse);
+      expect(remote.writes, 0);
+    });
+
     test('a refresh that fails offline shows offline; one that succeeds '
         'clears it and sends at once', () async {
       await store.replaceAll('alice', [node('a')]);

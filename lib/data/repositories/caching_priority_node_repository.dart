@@ -126,6 +126,11 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
         DeleteNodeOp(id),
       );
 
+  /// Starts a background refresh unless one is already running. Used as the
+  /// sync service's reachability probe while it is offline with nothing to
+  /// send.
+  void refreshInBackground() => _startBackgroundRefresh();
+
   /// Stops pushing updates. A refresh still in flight finishes silently.
   Future<void> close() async {
     _closed = true;

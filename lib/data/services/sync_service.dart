@@ -3,7 +3,8 @@ import 'dart:developer' as developer;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show AuthException, PostgrestException;
 
 import '../../domain/repositories/activity_log_repository.dart';
 import '../../domain/repositories/priority_node_repository.dart';
@@ -45,6 +46,10 @@ enum SyncErrorKind {
 
 final RegExp _http5xx = RegExp(r'^5\d\d$');
 final RegExp _pgrstConnection = RegExp(r'^PGRST00[0-3]$');
+
+/// PostgREST's JWT errors (expired, invalid, missing claim) and a bare 401:
+/// the session needs a refresh, the operation itself is fine.
+final RegExp _pgrstAuth = RegExp(r'^(PGRST30[1-3]|401)$');
 const Set<String> _transientSqlStateClasses = {
   '08', // connection exception
   '40', // transaction rollback (serialization failure, deadlock)
@@ -59,6 +64,10 @@ const Set<String> _transientSqlStateClasses = {
 /// is already there.
 SyncErrorKind classifySyncError(Object error, {required bool isLog}) {
   if (isNetworkError(error)) return SyncErrorKind.network;
+  // A session that could not be refreshed (gotrue down, clock skew, a token
+  // revoked): retried, never counted as a refusal, so a valid operation is
+  // not set aside while the session recovers or the user signs in again.
+  if (error is AuthException) return SyncErrorKind.transient;
   if (error is PostgrestException) {
     final code = error.code;
     if (isLog && code == '23505') return SyncErrorKind.success;
@@ -69,7 +78,9 @@ SyncErrorKind classifySyncError(Object error, {required bool isLog}) {
     if (code == '408' || code == '429' || _http5xx.hasMatch(code)) {
       return SyncErrorKind.transient;
     }
-    if (_pgrstConnection.hasMatch(code)) return SyncErrorKind.transient;
+    if (_pgrstConnection.hasMatch(code) || _pgrstAuth.hasMatch(code)) {
+      return SyncErrorKind.transient;
+    }
     if (code.length == 5 &&
         _transientSqlStateClasses.contains(code.substring(0, 2))) {
       return SyncErrorKind.transient;
@@ -106,6 +117,12 @@ class SyncService {
   final int maxRefusalAttempts;
   final Duration baseDelay;
   final Duration maxDelay;
+
+  /// Checks whether the server is reachable again when there is nothing to
+  /// send (the caching repository's background refresh, which reports back
+  /// through [reportRefresh]). Without it, "offline" would only clear on the
+  /// next write or resume.
+  void Function()? probe;
 
   final ValueNotifier<SyncStatus> _status =
       ValueNotifier<SyncStatus>(SyncStatus.synced);
@@ -164,7 +181,7 @@ class SyncService {
   /// Reads the outbox state and starts sending whatever is left from an
   /// earlier session.
   Future<void> start() async {
-    await _recount();
+    await _recountSafely();
     kick();
   }
 
@@ -173,7 +190,8 @@ class SyncService {
   Future<void> enqueue(OutboxOp op) async {
     await outbox.enqueue(userId, op, queuedAt: now());
     if (_disposed) return;
-    await _recount();
+    // The operation is stored: from here on nothing may fail the write.
+    await _recountSafely();
     kick();
   }
 
@@ -197,11 +215,13 @@ class SyncService {
     if (_disposed) return;
     if (reachable) {
       _offline = false;
+      _backoffStep = 0;
       _emit();
       kick();
     } else {
       _offline = true;
       _emit();
+      _keepProbing();
     }
   }
 
@@ -231,7 +251,11 @@ class SyncService {
       // A kick that cancelled the retry this drain had just scheduled.
       final again = _kickAgain && _retryTimer == null;
       _kickAgain = false;
-      if (again && !_disposed) _startDrain();
+      if (again && !_disposed) {
+        _startDrain();
+      } else {
+        _keepProbing();
+      }
     });
   }
 
@@ -258,6 +282,9 @@ class SyncService {
       final entry = await outbox.head(userId);
       if (entry == null) {
         await _recount();
+        // Nothing to send, so nothing will find out the network is back:
+        // ask the probe.
+        if (_offline) probe?.call();
         return true;
       }
       // Checked again right before the send: the repositories read the
@@ -346,6 +373,14 @@ class SyncService {
     _emit();
   }
 
+  /// While offline with no retry pending (an empty outbox), schedules one, so
+  /// the next drain runs the [probe] after the usual capped backoff.
+  void _keepProbing() {
+    if (_disposed || !_offline || _draining || _retryTimer != null) return;
+    if (probe == null || currentUserId() != userId) return;
+    _scheduleRetry(afterRefusal: false);
+  }
+
   Duration _nextDelay() {
     final factor = math.pow(2, math.min(_backoffStep, 30)).toInt();
     _backoffStep++;
@@ -353,6 +388,14 @@ class SyncService {
     return micros >= maxDelay.inMicroseconds || micros < 0
         ? maxDelay
         : Duration(microseconds: micros);
+  }
+
+  Future<void> _recountSafely() async {
+    try {
+      await _recount();
+    } catch (e) {
+      developer.log('Outbox count failed: $e', name: 'SyncService', level: 900);
+    }
   }
 
   Future<void> _recount() async {
