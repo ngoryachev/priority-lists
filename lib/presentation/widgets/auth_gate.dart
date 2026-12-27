@@ -29,11 +29,17 @@ class AuthGate extends StatelessWidget {
   Widget build(BuildContext context) {
     final authVm = context.watch<AuthViewModel>();
 
+    // Signed out: the login screen, without touching the Supabase client
+    // (tests pump the app without initializing it).
+    if (!authVm.isAuthenticated) {
+      return const LoginScreen();
+    }
+
     final client = Supabase.instance.client;
     // The client drops the session before its signedOut event reaches the
     // view model; a rebuild in between must not dereference a missing user.
     final user = client.auth.currentUser;
-    if (!authVm.isAuthenticated || user == null) {
+    if (user == null) {
       return const LoginScreen();
     }
     final userId = user.id;
