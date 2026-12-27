@@ -158,7 +158,13 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
     final startSeq = _writeSeq;
     try {
       final fresh = await remote.getAllNodes();
-      if (_closed || !_untouchedSince(startSeq)) return;
+      if (_closed) return;
+      if (!_untouchedSince(startSeq)) {
+        // Cut short before the commit: if the UI was already behind, try
+        // again once the writes settle.
+        if (_uiBehindCache) _retryAfterWrites = true;
+        return;
+      }
       final changed = await store.replaceAll(
         userId,
         fresh,
@@ -166,7 +172,11 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
       );
       if (_closed) return;
       if (!_untouchedSince(startSeq)) {
-        if (changed) {
+        // Cut short after the commit: the cache may now be ahead of the UI.
+        // Re-armed on every cut-short attempt; each retry waits for a write
+        // to finish, so the count is bounded by the user's writes, and an
+        // offline failure lands in the catch below without re-arming.
+        if (changed || _uiBehindCache) {
           _uiBehindCache = true;
           _retryAfterWrites = true;
         }

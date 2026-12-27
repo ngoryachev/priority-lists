@@ -62,6 +62,40 @@ void main() {
     ]);
   });
 
+  test('a retry cut short by another write is re-armed and still reaches '
+      'the UI', () async {
+    final remote = FakeRemote([node('a'), node('other-device')]);
+    final repo = wrapper(remote);
+    final updates = <List<PriorityNode>>[];
+    repo.serverUpdates.listen(updates.add);
+
+    // R1 commits the other device's node, then W1 cuts it short; the retry's
+    // read is held.
+    final hold = Completer<void>();
+    Future<void>? first;
+    store.afterCommit = () {
+      remote.holdRead = hold;
+      first = repo.saveNode(node('mine'));
+    };
+    await repo.getAllNodes();
+    await repo.pendingRefresh;
+    await first;
+    await settle();
+    expect(remote.reads, 2, reason: 'the retry is reading');
+
+    // W2 starts and finishes while the retry reads.
+    await repo.saveNode(node('mine-2'));
+    hold.complete();
+    await settle();
+    await repo.pendingRefresh;
+
+    expect(remote.reads, 3, reason: 'the cut-short retry ran once more');
+    expect(updates.map(ids), [
+      {'a', 'other-device', 'mine', 'mine-2'},
+    ]);
+    expect(repo.pendingRefresh, isNull);
+  });
+
   test('a retry that fails offline is not repeated', () async {
     final remote = _GatedWriteRemote([node('a'), node('other-device')]);
     final repo = wrapper(remote);
