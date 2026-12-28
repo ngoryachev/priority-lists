@@ -97,3 +97,11 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+  # Bundled so the web build renders text offline: when a family named
+  # Roboto is registered, the Flutter web engine skips downloading its
+  # default Roboto from fonts.gstatic.com. License: assets/fonts/Roboto-LICENSE.txt.
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf

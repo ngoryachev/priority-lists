@@ -1,11 +1,13 @@
 {
-    "name": "priority_lists",
-    "short_name": "priority_lists",
-    "start_url": ".",
+    "id": "./",
+    "name": "Priority Lists",
+    "short_name": "Priorities",
+    "start_url": "./",
+    "scope": "./",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Nested lists ordered by priority, usable offline.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
