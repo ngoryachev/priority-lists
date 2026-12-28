@@ -340,6 +340,41 @@ describe('sw.js navigations (network-first)', () => {
     const r = await bodyOf(w.fetch(req('/', { mode: 'navigate' })));
     assert.equal(r.text, V1['index.html'].toString());
   });
+
+  test('slow network and no cached index: waits for the same request, no duplicate', async () => {
+    const fastTimers = {
+      setTimeout: (fn) => setTimeout(fn, 5),
+      clearTimeout: (id) => clearTimeout(id),
+    };
+    await installed(V1, { timers: fastTimers });
+    await storage.delete(CACHE_V1);
+    const realFetch = server.fetch;
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    server.fetch = async (...args) => {
+      const pending = realFetch(...args);
+      await gate;
+      return pending;
+    };
+    const w = loadWorker(V1['sw.js'].toString(), { server, cacheStorage: storage, timers: fastTimers });
+    const responded = w.fetch(req('/', { mode: 'navigate' }));
+    await new Promise((resolve) => setTimeout(resolve, 30)); // past the timeout
+    release();
+    const r = await bodyOf(responded);
+    assert.equal(r.status, 200);
+    assert.equal(r.text, V1['index.html'].toString());
+    assert.equal(server.requests.length, 1, 'one navigation request, not a second fetch');
+  });
+
+  test('offline and no cached index: the network error surfaces, one request only', async () => {
+    const w = await installed();
+    await storage.delete(CACHE_V1);
+    server.offline = true;
+    await assert.rejects(w.fetch(req('/', { mode: 'navigate' })), TypeError);
+    assert.equal(server.requests.length, 1);
+  });
 });
 
 describe('sw.js unstamped (flutter run)', () => {
