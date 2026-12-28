@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:priority_lists/data/local/outbox_store.dart';
 import 'package:priority_lists/domain/models/activity_event.dart';
+import 'package:priority_lists/domain/models/priority.dart';
 import 'package:priority_lists/domain/models/priority_node.dart';
 import 'package:sembast/sembast_memory.dart';
 
@@ -192,6 +193,162 @@ void main() {
       final server = [node('a')];
       expect(ids(applyPending(server, [AppendLogOp(event('e'))])), {'a'});
       expect(identical(applyPending(server, const []), server), isTrue);
+    });
+  });
+
+  group('applyPending conflict rules', () {
+    PriorityNode at(PriorityNode n, int day) =>
+        n.copyWith(updatedAt: DateTime.utc(2026, 2, day));
+    PriorityNode? find(List<PriorityNode> nodes, String id) {
+      for (final n in nodes) {
+        if (n.id == id) return n;
+      }
+      return null;
+    }
+
+    test('an older save does not replace a newer node, an equal one does', () {
+      final server = [at(node('a', title: 'server'), 10)];
+      expect(
+        find(applyPending(server, [SaveNodeOp(at(node('a', title: 'old'), 9))]),
+                'a')!
+            .title,
+        'server',
+      );
+      expect(
+        find(applyPending(server, [SaveNodeOp(at(node('a', title: 'same'), 10))]),
+                'a')!
+            .title,
+        'same',
+      );
+      expect(
+        find(applyPending(server, [SaveNodeOp(at(node('a', title: 'new'), 11))]),
+                'a')!
+            .title,
+        'new',
+      );
+    });
+
+    test('a tombstoned node and its tombstoned descendants stay deleted', () {
+      final result = applyPending(
+        [node('root')],
+        [
+          SaveNodeOp(at(node('gone', parentId: 'root'), 20)),
+          SaveNodesOp([
+            at(node('gone', parentId: 'root'), 20),
+            at(node('grandkid', parentId: 'kid'), 20),
+          ]),
+        ],
+        tombstones: const {'gone': 'root', 'kid': 'gone', 'grandkid': 'kid'},
+      );
+      expect(find(result, 'gone'), isNull);
+      expect(find(result, 'grandkid'), isNull);
+      expect(result.map((n) => n.id), ['root']);
+    });
+
+    test('a tombstone does not hide a node that is live on the server', () {
+      final result = applyPending(
+        [node('root'), node('back', parentId: 'root')],
+        [SaveNodeOp(node('back', parentId: 'root', title: 'edited'))],
+        tombstones: const {'back': 'root'},
+      );
+      expect(find(result, 'back')!.title, 'edited');
+    });
+
+    test('a save under a deleted parent lands on its nearest live ancestor',
+        () {
+      final moved = PriorityNode(
+        id: 'm',
+        parentId: 'k2',
+        title: 'Moved',
+        description: 'keeps its data',
+        priority: Priority.high,
+        position: 3,
+        createdAt: DateTime.utc(2026, 1, 1),
+        updatedAt: DateTime.utc(2026, 2, 1),
+      );
+      final result = applyPending(
+        [node('root'), node('h', parentId: 'root'), node('m', parentId: 'root')],
+        [SaveNodeOp(moved), SaveNodeOp(at(node('born', parentId: 'k2'), 2))],
+        tombstones: const {'k1': 'h', 'k2': 'k1'},
+      );
+      final m = find(result, 'm')!;
+      expect(m.parentId, 'h');
+      expect(m.title, 'Moved');
+      expect(m.description, 'keeps its data');
+      expect(m.priority, Priority.high);
+      expect(m.position, 3);
+      expect(find(result, 'born')!.parentId, 'h');
+    });
+
+    test('with no live ancestor the node goes to the top level', () {
+      final result = applyPending(
+        [node('root'), node('n', parentId: 'root')],
+        [SaveNodeOp(at(node('n', parentId: 'q'), 2))],
+        tombstones: const {'s': null, 'q': 's'},
+      );
+      expect(find(result, 'n')!.parentId, isNull);
+    });
+
+    test('a loop in the tombstones ends at the top level', () {
+      final result = applyPending(
+        [node('root')],
+        [SaveNodeOp(at(node('n', parentId: 'x'), 2))],
+        tombstones: const {'x': 'y', 'y': 'x'},
+      );
+      expect(find(result, 'n')!.parentId, isNull);
+    });
+
+    test('a parent that is neither live nor tombstoned is left alone', () {
+      final result = applyPending(
+        [node('root')],
+        [SaveNodeOp(node('n', parentId: 'nowhere'))],
+        tombstones: const {'other': 'root'},
+      );
+      expect(find(result, 'n')!.parentId, 'nowhere');
+    });
+
+    test('a move that would close a cycle keeps the parent, not the rest', () {
+      final result = applyPending(
+        [
+          node('root'),
+          node('a', parentId: 'root'),
+          node('b', parentId: 'a'),
+          node('c', parentId: 'b'),
+        ],
+        [SaveNodeOp(at(node('a', parentId: 'c', title: 'renamed'), 2))],
+      );
+      final a = find(result, 'a')!;
+      expect(a.parentId, 'root');
+      expect(a.title, 'renamed');
+      expect(find(result, 'c')!.parentId, 'b');
+    });
+
+    test('a rescue onto the node\'s own descendant is dropped as a cycle', () {
+      final result = applyPending(
+        [node('root'), node('a', parentId: 'root'), node('b', parentId: 'a')],
+        [SaveNodeOp(at(node('a', parentId: 't'), 2))],
+        tombstones: const {'t': 'b'},
+      );
+      expect(find(result, 'a')!.parentId, 'root');
+    });
+
+    test('a pending delete leaves tombstones for the saves after it', () {
+      final result = applyPending(
+        [
+          node('root'),
+          node('d', parentId: 'root'),
+          node('e', parentId: 'd'),
+          node('x', parentId: 'root'),
+        ],
+        [
+          const DeleteNodeOp('d'),
+          SaveNodeOp(at(node('e', parentId: 'd', title: 'edited'), 2)),
+          SaveNodeOp(at(node('x', parentId: 'e'), 2)),
+        ],
+      );
+      expect(find(result, 'd'), isNull);
+      expect(find(result, 'e'), isNull);
+      expect(find(result, 'x')!.parentId, 'root');
     });
   });
 }

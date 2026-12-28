@@ -5,9 +5,21 @@ import '../../domain/models/color_preset.dart';
 import '../../domain/models/node_mark.dart';
 import '../../domain/models/priority.dart';
 import '../../domain/models/priority_node.dart';
+import '../../domain/repositories/node_tombstone_source.dart';
 import '../../domain/repositories/priority_node_repository.dart';
+import '../services/network_errors.dart';
 
-class SupabasePriorityNodeRepository implements PriorityNodeRepository {
+/// `nodes` and `node_tombstones` in Supabase.
+///
+/// Since migration 011 the server resolves conflicting writes from several
+/// devices on its own and answers every one of them with 2xx: a write older
+/// than the row (by `updated_at`) is skipped, a write of a deleted node is
+/// skipped, a node saved under a deleted parent goes to that parent's nearest
+/// live ancestor (or the top level), and a move that would close a cycle is
+/// dropped while the rest of the row still applies. The outcome shows up in
+/// the next [getAllNodes].
+class SupabasePriorityNodeRepository
+    implements PriorityNodeRepository, NodeTombstoneSource {
   final SupabaseClient _client;
 
   SupabasePriorityNodeRepository(this._client);
@@ -26,10 +38,30 @@ class SupabasePriorityNodeRepository implements PriorityNodeRepository {
   }
 
   @override
+  Future<Map<String, String?>> getTombstones() async {
+    try {
+      final response = await _client
+          .from('node_tombstones')
+          .select('node_id, parent_id')
+          .eq('user_id', _userId);
+      return tombstonesFromRows(response);
+    } catch (e) {
+      // A server without migration 011: nothing was ever recorded. Anything
+      // else (offline, refused) is the caller's to handle.
+      if (isMissingTableError(e)) return const {};
+      rethrow;
+    }
+  }
+
+  /// See the class comment for what the server does with a stale write, a
+  /// deleted node, a deleted parent or a cycle.
+  @override
   Future<void> saveNode(PriorityNode node) async {
     await _client.from('nodes').upsert(_toRow(node));
   }
 
+  /// One upsert per depth level, parents first. Each row goes through the
+  /// same server rules as [saveNode].
   @override
   Future<void> saveNodes(List<PriorityNode> nodes) async {
     if (nodes.isEmpty) return;
@@ -42,7 +74,9 @@ class SupabasePriorityNodeRepository implements PriorityNodeRepository {
 
   @override
   Future<void> deleteNode(String id) async {
-    // `parent_id ... ON DELETE CASCADE` takes the subtree with it.
+    // `parent_id ... ON DELETE CASCADE` takes the subtree with it, and the
+    // server records a tombstone for every row it removes, so a write of any
+    // of them still queued on another device never brings it back.
     await _client.from('nodes').delete().eq('id', id).eq('user_id', _userId);
   }
 
@@ -95,6 +129,17 @@ class SupabasePriorityNodeRepository implements PriorityNodeRepository {
         'unfocused': node.unfocused,
         'created_at': node.createdAt.toUtc().toIso8601String(),
         'updated_at': node.updatedAt.toUtc().toIso8601String(),
+      };
+
+  /// The tombstones `node_tombstones` rows read as: deleted node id to its
+  /// parent at deletion.
+  @visibleForTesting
+  static Map<String, String?> tombstonesFromRows(
+    List<Map<String, dynamic>> rows,
+  ) =>
+      {
+        for (final row in rows)
+          row['node_id'] as String: row['parent_id'] as String?,
       };
 
   /// The node a `nodes` row reads as. See [rowFor].
