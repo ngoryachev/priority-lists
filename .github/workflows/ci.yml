@@ -76,10 +76,17 @@ jobs:
 
       - run: flutter pub get
 
+      # --no-web-resources-cdn: serve CanvasKit from the app's own origin so the
+      # offline service worker can precache it.
       - run: >
-          flutter build web --release
+          flutter build web --release --no-web-resources-cdn
           --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
           --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+
+      # Write the build version and precache list into build/web/sw.js and
+      # replace the legacy flutter_service_worker.js with a cleanup worker.
+      - name: Stamp service worker
+        run: node scripts/stamp_sw.mjs build/web
 
       - name: Install SSH key
         uses: shimataro/ssh-key-action@v2

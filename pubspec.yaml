@@ -97,3 +97,18 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+  # Bundled so the web build renders text offline: when a family named
+  # Roboto is registered, the Flutter web engine skips downloading its
+  # default Roboto from fonts.gstatic.com. License: assets/fonts/Roboto-LICENSE.txt.
+  # This family also replaces the system Roboto on Android, so it must carry
+  # every weight the app uses: 400 (body), 500 (Material 3 labels and titles)
+  # and 700 (FontWeight.bold; w600 resolves to it as the nearest heavier face).
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf
+        - asset: assets/fonts/Roboto-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Roboto-Bold.ttf
+          weight: 700

@@ -18,21 +18,75 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="Priority Lists: nested lists ordered by priority, usable offline.">
+  <meta name="theme-color" content="#0175C2">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="priority_lists">
+  <meta name="apple-mobile-web-app-title" content="Priority Lists">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>priority_lists</title>
+  <title>Priority Lists</title>
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
   <script src="flutter_bootstrap.js" async></script>
+  <script>
+    // Offline support: registers web/sw.js. Runs after `load`, never delays
+    // flutter_bootstrap.js, and any failure (plain HTTP, no service worker
+    // support, private mode) leaves the app loading exactly as without it.
+    (function () {
+      try {
+        if (!('serviceWorker' in navigator)) return;
+        var sw = navigator.serviceWorker;
+        // Reload on takeover only if an older worker ran this page; the very
+        // first install claims the page silently.
+        var hadController = !!sw.controller;
+        var reloading = false;
+        sw.addEventListener('controllerchange', function () {
+          if (!hadController || reloading) return;
+          reloading = true;
+          window.location.reload();
+        });
+        var promote = function (reg, worker) {
+          // A new version is installed and waiting: let it take over now.
+          if (worker && (reg.active || sw.controller)) {
+            worker.postMessage({ type: 'SKIP_WAITING' });
+          }
+        };
+        var tracked = null;
+        var track = function (reg, worker) {
+          // Promote an installing worker once it reaches `installed`.
+          if (!worker || worker === tracked) return;
+          tracked = worker;
+          if (worker.state === 'installed') return promote(reg, worker);
+          worker.addEventListener('statechange', function () {
+            if (worker.state === 'installed') promote(reg, worker);
+          });
+        };
+        window.addEventListener('load', function () {
+          sw.register('sw.js', { scope: './', updateViaCache: 'none' })
+            .then(function (reg) {
+              promote(reg, reg.waiting);
+              // The browser's own navigation update check may already be
+              // installing the new version (updatefound fired before this).
+              track(reg, reg.installing);
+              reg.addEventListener('updatefound', function () {
+                track(reg, reg.installing);
+              });
+            })
+            .catch(function (error) {
+              console.warn('Service worker registration failed:', error);
+            });
+        });
+      } catch (error) {
+        console.warn('Service worker setup failed:', error);
+      }
+    })();
+  </script>
 </body>
 </html>
