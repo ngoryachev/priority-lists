@@ -130,14 +130,15 @@ async function handleNavigation(request) {
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS);
   });
+  const network = fetch(request);
   try {
-    const response = await Promise.race([fetch(request).catch(() => null), timeout]);
+    const response = await Promise.race([network.catch(() => null), timeout]);
     if (response && response.status < 500) return response;
     const cached = await cachedIndex();
     if (cached) return cached;
     if (response) return response;
-    // Timed out and nothing cached: keep waiting for the network.
-    return await fetch(request);
+    // Timed out (or failed) and nothing cached: wait for the same request.
+    return await network;
   } finally {
     clearTimeout(timer);
   }
