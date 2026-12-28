@@ -10,7 +10,12 @@ VPS="root@65.21.0.66"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/priority-deploy}"
 REMOTE_WEB_DIR=/opt/priority-lists/web
 
-flutter build web --release --dart-define-from-file=.env.json
+# --no-web-resources-cdn: serve CanvasKit from the app's own origin so the
+# offline service worker can precache it.
+flutter build web --release --no-web-resources-cdn --dart-define-from-file=.env.json
+# Write the build version and precache list into build/web/sw.js and replace
+# the legacy flutter_service_worker.js with a cleanup worker.
+node scripts/stamp_sw.mjs build/web
 
 ssh -i "$SSH_KEY" "$VPS" "mkdir -p $REMOTE_WEB_DIR"
 rsync -avz --delete -e "ssh -i $SSH_KEY" build/web/ "$VPS:$REMOTE_WEB_DIR/"
