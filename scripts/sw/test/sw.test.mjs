@@ -286,6 +286,19 @@ describe('sw.js assets (cache-first)', () => {
     assert.equal(await cache.match(`${ORIGIN}/api/data`), undefined);
   });
 
+  test('a failed cache write (quota) still returns the network response', async () => {
+    const w = await installed();
+    server.files['assets/big.png'] = 'BIGPNG';
+    const cache = await storage.open(CACHE_V1);
+    cache.put = async () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    };
+    const r = await bodyOf(w.fetch(req('/assets/big.png')));
+    assert.equal(r.status, 200);
+    assert.equal(r.text, 'BIGPNG');
+    assert.equal(await cache.match(`${ORIGIN}/assets/big.png`), undefined);
+  });
+
   test('offline miss fails like the network would', async () => {
     const w = await installed();
     server.offline = true;
