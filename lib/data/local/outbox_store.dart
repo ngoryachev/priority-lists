@@ -4,6 +4,7 @@ import 'package:sembast/sembast.dart';
 
 import '../../domain/models/activity_event.dart';
 import '../../domain/models/priority_node.dart';
+import '../../domain/repositories/node_tombstone_source.dart';
 import '../dto/priority_node_dto.dart';
 
 /// One write made on this device that the server has not confirmed yet.
@@ -310,24 +311,49 @@ class OutboxStore {
 /// saved node replaces the one with its id (or is added), a deleted node goes
 /// with its whole subtree, and log events change nothing.
 ///
+/// A save goes through the same rules the server applies (migration 011),
+/// so the screen shows what the server will end up with rather than a node
+/// that comes back or jumps around until the next refresh:
+/// - a node in [tombstones] (deleted on the server, on any device) that is
+///   not live in [server] stays deleted;
+/// - last write wins: a save older than the node it would replace (by
+///   [PriorityNode.updatedAt]) is dropped; an equal timestamp applies;
+/// - a node saved under a deleted parent (one in [tombstones], not live)
+///   lands on that parent's nearest live ancestor, found by walking the
+///   tombstones' parents, or at the top level when there is none. A parent
+///   that is neither live nor tombstoned is left as it is;
+/// - a move that would close a cycle is dropped: the node keeps the parent it
+///   has (a node seen for the first time goes to the top level), and the rest
+///   of the save still applies.
+///
+/// [tombstones] maps a deleted node id to its parent at deletion, as
+/// [NodeTombstoneSource.getTombstones] returns them. Without it the first and
+/// third rules only see the deletes still pending in [ops]; last write wins
+/// and the cycle rule apply regardless.
+///
 /// Used to lay still-pending local edits over a fresh server read, so a
 /// background refresh never takes back what the user just did.
 List<PriorityNode> applyPending(
   List<PriorityNode> server,
-  Iterable<OutboxOp> ops,
-) {
+  Iterable<OutboxOp> ops, {
+  Map<String, String?> tombstones = const {},
+}) {
   if (ops.isEmpty) return server;
   final byId = <String, PriorityNode>{for (final n in server) n.id: n};
+  // A pending delete leaves tombstones for the ops after it, as on the server.
+  final deleted = Map<String, String?>.of(tombstones);
   for (final op in ops) {
     switch (op) {
       case SaveNodeOp(:final node):
-        byId[node.id] = node;
+        _applySave(byId, node, deleted);
       case SaveNodesOp(:final nodes):
         for (final n in nodes) {
-          byId[n.id] = n;
+          _applySave(byId, n, deleted);
         }
       case DeleteNodeOp(:final id):
-        _removeSubtree(byId, id);
+        for (final gone in _removeSubtree(byId, id)) {
+          deleted[gone.id] = gone.parentId;
+        }
       case AppendLogOp():
         break;
     }
@@ -335,7 +361,71 @@ List<PriorityNode> applyPending(
   return byId.values.toList();
 }
 
-void _removeSubtree(Map<String, PriorityNode> byId, String id) {
+/// One saved node laid over [byId], with the server's conflict rules.
+void _applySave(
+  Map<String, PriorityNode> byId,
+  PriorityNode node,
+  Map<String, String?> tombstones,
+) {
+  final existing = byId[node.id];
+  if (existing == null && tombstones.containsKey(node.id)) return;
+  if (existing != null && node.updatedAt.isBefore(existing.updatedAt)) return;
+
+  var parentId = node.parentId;
+  if (parentId != null &&
+      !byId.containsKey(parentId) &&
+      tombstones.containsKey(parentId)) {
+    parentId = _nearestLiveAncestor(parentId, byId.containsKey, tombstones);
+  }
+  if (parentId != null && _isAncestorOrSelf(byId, node.id, parentId)) {
+    parentId = existing?.parentId;
+  }
+  byId[node.id] =
+      parentId == node.parentId ? node : node.withParent(parentId);
+}
+
+/// The nearest ancestor of the deleted node [deletedId] that [isLive], found
+/// by walking the parents [tombstones] recorded; null (the top level) when
+/// the chain ends without one, loops, or runs absurdly deep.
+String? _nearestLiveAncestor(
+  String deletedId,
+  bool Function(String id) isLive,
+  Map<String, String?> tombstones,
+) {
+  final visited = <String>{deletedId};
+  var current = deletedId;
+  while (true) {
+    if (!tombstones.containsKey(current)) return null;
+    final parent = tombstones[current];
+    if (parent == null) return null;
+    if (isLive(parent)) return parent;
+    if (!visited.add(parent) || visited.length > _maxAncestorWalk) return null;
+    current = parent;
+  }
+}
+
+/// The same bound the server's walk has.
+const int _maxAncestorWalk = 10000;
+
+/// Whether [id] is [from] or one of its ancestors in [byId]: making [from]
+/// the parent of [id] would then close a cycle. Bounded, so a broken tree
+/// cannot hang it.
+bool _isAncestorOrSelf(
+  Map<String, PriorityNode> byId,
+  String id,
+  String from,
+) {
+  final visited = <String>{};
+  String? current = from;
+  while (current != null && visited.add(current)) {
+    if (current == id) return true;
+    current = byId[current]?.parentId;
+  }
+  return false;
+}
+
+/// Removes [id] and its subtree from [byId] and returns the removed nodes.
+List<PriorityNode> _removeSubtree(Map<String, PriorityNode> byId, String id) {
   final children = <String, List<String>>{};
   for (final n in byId.values) {
     final parentId = n.parentId;
@@ -348,5 +438,8 @@ void _removeSubtree(Map<String, PriorityNode> byId, String id) {
     if (!doomed.add(next)) continue;
     pending.addAll(children[next] ?? const []);
   }
-  byId.removeWhere((key, _) => doomed.contains(key));
+  return [
+    for (final key in doomed)
+      if (byId.remove(key) case final removed?) removed,
+  ];
 }

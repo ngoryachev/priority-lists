@@ -27,4 +27,37 @@ void main() {
       expect(isNetworkError(const FormatException('bad json')), isFalse);
     });
   });
+
+  group('isMissingTableError', () {
+    test('only "no such table" from PostgREST or Postgres counts', () {
+      expect(
+        isMissingTableError(
+            const PostgrestException(message: 'not in cache', code: 'PGRST205')),
+        isTrue,
+      );
+      expect(
+        isMissingTableError(
+            const PostgrestException(message: 'undefined table', code: '42P01')),
+        isTrue,
+      );
+    });
+
+    test('a network error, a refusal or anything else does not', () {
+      expect(isMissingTableError(ClientException('Failed host lookup')), isFalse);
+      expect(isMissingTableError(TimeoutException('slow')), isFalse);
+      expect(
+        isMissingTableError(const PostgrestException(message: 'denied', code: '42501')),
+        isFalse,
+      );
+      expect(
+        isMissingTableError(const PostgrestException(message: 'gateway')),
+        isFalse,
+      );
+      expect(
+        isMissingTableError(const PostgrestException(message: 'down', code: '503')),
+        isFalse,
+      );
+      expect(isMissingTableError(StateError('bug')), isFalse);
+    });
+  });
 }

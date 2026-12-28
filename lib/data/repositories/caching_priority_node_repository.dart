@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sembast/sembast.dart' show Transaction;
 
 import '../../domain/models/priority_node.dart';
+import '../../domain/repositories/node_tombstone_source.dart';
 import '../../domain/repositories/priority_node_repository.dart';
 import '../local/node_cache_store.dart';
 import '../local/outbox_store.dart';
@@ -22,7 +23,13 @@ import '../services/sync_service.dart';
 ///   create a new root.
 /// - Before a server tree replaces the cache or is pushed, the operations
 ///   still waiting in [sync]'s outbox are laid over it ([applyPending]), so a
-///   refresh never takes back an edit the server has not received yet.
+///   refresh never takes back an edit the server has not received yet. They
+///   go through the server's conflict rules on the way: when [remote] is a
+///   [NodeTombstoneSource], its tombstones are read after the tree (only when
+///   something is pending), so a pending save of a node another device
+///   deleted does not flash back, and one under a deleted parent shows where
+///   the server will put it. A failed tombstone read fails the refresh like a
+///   failed tree read; only "the table does not exist yet" reads as none.
 /// - Writes go to the cache and the durable outbox in one transaction, and
 ///   return; [sync] sends them to the server in the background. Only a
 ///   failure of the local database fails a write, and then neither changed.
@@ -90,15 +97,14 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
     final before = await _pendingOps();
     // An empty cache has nothing to fall back on: the server's error is the
     // answer, never an empty list.
-    final List<PriorityNode> server;
+    final List<PriorityNode> fresh;
     try {
-      server = await remote.getAllNodes();
+      fresh = await _overlay(await remote.getAllNodes(), before);
     } catch (e) {
       if (isNetworkError(e)) sync.reportRefresh(reachable: false);
       rethrow;
     }
     sync.reportRefresh(reachable: true);
-    final fresh = await _overlay(server, before);
     if (quiet) {
       await _safely(() => store.replaceAll(
             userId,
@@ -185,9 +191,9 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
       // is in flight may or may not be in the answer, so it is laid over it
       // all the same.
       final before = await _pendingOps();
-      final List<PriorityNode> server;
+      final List<PriorityNode> fresh;
       try {
-        server = await remote.getAllNodes();
+        fresh = await _overlay(await remote.getAllNodes(), before);
       } catch (e) {
         if (isNetworkError(e) && !_closed) {
           sync.reportRefresh(reachable: false);
@@ -196,8 +202,6 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
       }
       if (_closed) return;
       sync.reportRefresh(reachable: true);
-      final fresh = await _overlay(server, before);
-      if (_closed) return;
       if (!_untouchedSince(startSeq)) {
         // Cut short before the commit: if the UI was already behind, try
         // again once the writes settle.
@@ -248,7 +252,9 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
   }
 
   /// [server] with the operations still queued laid over it: those taken
-  /// before the read ([before]) and those queued now, oldest first.
+  /// before the read ([before]) and those queued now, oldest first, under the
+  /// server's conflict rules. Reads the tombstones only when something is
+  /// queued; their errors are thrown, like the tree read's.
   Future<List<PriorityNode>> _overlay(
     List<PriorityNode> server,
     List<OutboxEntry> before,
@@ -259,7 +265,26 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
     };
     if (byKey.isEmpty) return server;
     final keys = byKey.keys.toList()..sort();
-    return applyPending(server, [for (final key in keys) byKey[key]!]);
+    return applyPending(
+      server,
+      [for (final key in keys) byKey[key]!],
+      tombstones: await _tombstones(),
+    );
+  }
+
+  /// The server's tombstones, or none when [remote] keeps none or its table
+  /// does not exist yet. Read after the tree: a node deleted in between is
+  /// then at worst still in the tree, never missing from both.
+  Future<Map<String, String?>> _tombstones() async {
+    if (remote case final NodeTombstoneSource source) {
+      try {
+        return await source.getTombstones();
+      } catch (e) {
+        if (isMissingTableError(e)) return const {};
+        rethrow;
+      }
+    }
+    return const {};
   }
 
   bool _untouchedSince(int startSeq) =>
