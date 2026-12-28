@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../data/services/sync_service.dart';
 import '../../domain/models/node_mark.dart';
 import '../../domain/models/node_tree.dart';
 import '../../domain/models/priority.dart';
@@ -25,6 +26,7 @@ import '../widgets/priority_card.dart';
 import '../widgets/priority_filter_bar.dart';
 import '../widgets/role_selector_bar.dart';
 import '../widgets/role_time_strip.dart';
+import '../widgets/sync_status_indicator.dart';
 import 'activity_log_screen.dart';
 
 /// One level of the tree.
@@ -56,6 +58,7 @@ class NodeScreen extends StatefulWidget {
     final lastNodeViewModel = context.read<LastNodeViewModel?>();
     final cardPageViewModel = context.read<CardPageViewModel?>();
     final roleTimeViewModel = context.read<RoleTimeViewModel?>();
+    final syncService = context.read<SyncService?>();
     final settings = RouteSettings(name: BreadcrumbBar.routeName(nodeId));
     Widget build(BuildContext _) => MultiProvider(
       providers: [
@@ -69,6 +72,8 @@ class NodeScreen extends StatefulWidget {
           ChangeNotifierProvider<RoleTimeViewModel>.value(
             value: roleTimeViewModel,
           ),
+        if (syncService != null)
+          Provider<SyncService>.value(value: syncService),
       ],
       child: NodeScreen(parentId: nodeId, initialBubbleView: bubbleView),
     );
@@ -324,6 +329,7 @@ class _NodeScreenState extends State<NodeScreen> with WidgetsBindingObserver {
               )
             : null,
         actions: [
+          const SyncStatusIndicator(),
           const PriorityFilterBar(),
           IconButton(
             icon: Icon(_showBubbleView ? Icons.view_list : Icons.bubble_chart),

@@ -77,37 +77,51 @@ class NodeCacheStore {
   /// every other record alone.
   Future<void> putAll(String userId, List<PriorityNode> nodes) async {
     if (nodes.isEmpty) return;
+    await _db.transaction((txn) => putAllIn(txn, userId, nodes));
+  }
+
+  /// [putAll] as part of the caller's transaction [txn], so it commits or
+  /// rolls back together with whatever else the transaction writes.
+  Future<void> putAllIn(
+    Transaction txn,
+    String userId,
+    List<PriorityNode> nodes,
+  ) async {
     final store = _store(userId);
-    await _db.transaction((txn) async {
-      for (final node in nodes) {
-        await store
-            .record(node.id)
-            .put(txn, PriorityNodeDto.fromEntity(node).toJson());
-      }
-    });
+    for (final node in nodes) {
+      await store
+          .record(node.id)
+          .put(txn, PriorityNodeDto.fromEntity(node).toJson());
+    }
   }
 
   /// Deletes node [id] and, as the server's `ON DELETE CASCADE` does, every
   /// cached node under it.
-  Future<void> deleteSubtree(String userId, String id) async {
+  Future<void> deleteSubtree(String userId, String id) =>
+      _db.transaction((txn) => deleteSubtreeIn(txn, userId, id));
+
+  /// [deleteSubtree] as part of the caller's transaction [txn].
+  Future<void> deleteSubtreeIn(
+    Transaction txn,
+    String userId,
+    String id,
+  ) async {
     final store = _store(userId);
-    await _db.transaction((txn) async {
-      final children = <String, List<String>>{};
-      for (final record in await store.find(txn)) {
-        final parentId = record.value['parentId'];
-        if (parentId is String) {
-          children.putIfAbsent(parentId, () => []).add(record.key);
-        }
+    final children = <String, List<String>>{};
+    for (final record in await store.find(txn)) {
+      final parentId = record.value['parentId'];
+      if (parentId is String) {
+        children.putIfAbsent(parentId, () => []).add(record.key);
       }
-      final doomed = <String>{};
-      final pending = [id];
-      while (pending.isNotEmpty) {
-        final next = pending.removeLast();
-        if (!doomed.add(next)) continue;
-        pending.addAll(children[next] ?? const []);
-      }
-      await store.records(doomed.toList()).delete(txn);
-    });
+    }
+    final doomed = <String>{};
+    final pending = [id];
+    while (pending.isNotEmpty) {
+      final next = pending.removeLast();
+      if (!doomed.add(next)) continue;
+      pending.addAll(children[next] ?? const []);
+    }
+    await store.records(doomed.toList()).delete(txn);
   }
 
   static PriorityNode _decode(Map<String, Object?> value) =>

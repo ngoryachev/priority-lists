@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:priority_lists/data/local/node_cache_store.dart';
 import 'package:priority_lists/data/repositories/caching_priority_node_repository.dart';
+import 'package:priority_lists/data/services/sync_service.dart';
 import 'package:priority_lists/domain/models/priority_node.dart';
 import 'package:sembast/sembast_memory.dart';
 
@@ -12,12 +12,14 @@ import '../../support/node_cache_fakes.dart';
 /// write after its cache commit.
 void main() {
   late Database db;
-  late _AfterCommitStore store;
+  late HookedNodeCacheStore store;
+  late SyncService sync;
+  late FakeScheduler scheduler;
   var dbCount = 0;
 
   setUp(() async {
     db = await databaseFactoryMemory.openDatabase('retry_${dbCount++}.db');
-    store = _AfterCommitStore(db);
+    store = HookedNodeCacheStore(db);
     await store.replaceAll('alice', [node('a')]);
   });
 
@@ -32,12 +34,18 @@ void main() {
   }
 
   CachingPriorityNodeRepository wrapper(FakeRemote remote) {
+    scheduler = FakeScheduler();
+    sync = fakeSync(db, remote: remote, scheduler: scheduler);
     final repo = CachingPriorityNodeRepository(
       remote: remote,
       store: store,
       userId: 'alice',
+      sync: sync,
     );
-    addTearDown(repo.close);
+    addTearDown(() async {
+      sync.dispose();
+      await repo.close();
+    });
     return repo;
   }
 
@@ -97,20 +105,24 @@ void main() {
   });
 
   test('a retry that fails offline is not repeated', () async {
-    final remote = _GatedWriteRemote([node('a'), node('other-device')]);
+    final remote = FakeRemote([node('a'), node('other-device')]);
     final repo = wrapper(remote);
     final updates = <List<PriorityNode>>[];
     repo.serverUpdates.listen(updates.add);
 
+    final gate = Completer<void>();
     Future<void>? write;
-    store.afterCommit = () => write = repo.saveNode(node('mine'));
+    store.afterCommit = () {
+      store.writeGate = gate;
+      write = repo.saveNode(node('mine'));
+    };
     await repo.getAllNodes();
     await repo.pendingRefresh;
 
-    // The write lands on the server; the network drops right after it, before
-    // the retry reads.
-    remote.writeGate.future.then((_) => remote.offline = true);
-    remote.writeGate.complete();
+    // The network drops while the local write is still held, before the
+    // retry reads.
+    gate.future.then((_) => remote.offline = true);
+    gate.complete();
     await write;
     await repo.pendingRefresh;
     await settle();
@@ -118,42 +130,63 @@ void main() {
     expect(remote.reads, 2);
     expect(updates, isEmpty);
     expect(repo.pendingRefresh, isNull);
+    expect(ids(await store.load('alice')), {'a', 'other-device', 'mine'});
   });
 
-  test('a write the server rejects still lets the retry push the server '
-      'tree', () async {
-    final remote = _GatedWriteRemote([node('a'), node('other-device')]);
+  test('a write the server refuses stays on screen until it is set aside',
+      () async {
+    final remote = FakeRemote([node('a'), node('other-device')]);
     final repo = wrapper(remote);
     final updates = <List<PriorityNode>>[];
     repo.serverUpdates.listen(updates.add);
 
+    final gate = Completer<void>();
     Future<void>? write;
-    store.afterCommit = () =>
-        write = repo.saveNode(node('mine')).catchError((_) {});
+    store.afterCommit = () {
+      store.writeGate = gate;
+      write = repo.saveNode(node('mine'));
+    };
     await repo.getAllNodes();
     await repo.pendingRefresh;
 
     remote.rejectWrites = true;
-    remote.writeGate.complete();
+    gate.complete();
     await write;
     await repo.pendingRefresh;
     await settle();
 
     expect(updates.map(ids), [
-      {'a', 'other-device'},
-    ]);
+      {'a', 'other-device', 'mine'},
+    ], reason: 'still queued, so laid over the server tree');
+
+    // Refused for good: the next refresh shows the server's tree.
+    await sync.whenIdle();
+    for (var i = 0; i < 2; i++) {
+      scheduler.fireAll();
+      await sync.whenIdle();
+    }
+    expect(sync.status.value, SyncStatus.unsent);
+    expect(sync.unsentCount.value, 1);
+
+    await repo.getAllNodes();
+    await repo.pendingRefresh;
+    expect(updates.map(ids).last, {'a', 'other-device'});
     expect(ids(await store.load('alice')), {'a', 'other-device'});
   });
 
   test('a read handed the cache in between makes the retry stay silent when '
       'nothing else changed', () async {
-    final remote = _GatedWriteRemote([node('a'), node('other-device')]);
+    final remote = FakeRemote([node('a'), node('other-device')]);
     final repo = wrapper(remote);
     final updates = <List<PriorityNode>>[];
     repo.serverUpdates.listen(updates.add);
 
+    final gate = Completer<void>();
     Future<void>? write;
-    store.afterCommit = () => write = repo.saveNode(node('mine'));
+    store.afterCommit = () {
+      store.writeGate = gate;
+      write = repo.saveNode(node('mine'));
+    };
     await repo.getAllNodes();
     await repo.pendingRefresh;
 
@@ -161,7 +194,7 @@ void main() {
     // the cache, which already holds the other device's node.
     expect(ids(await repo.getAllNodes()), {'a', 'other-device'});
 
-    remote.writeGate.complete();
+    gate.complete();
     await write;
     await settle();
     await repo.pendingRefresh;
@@ -171,16 +204,20 @@ void main() {
   });
 
   test('a later server change after the retry is still pushed', () async {
-    final remote = _GatedWriteRemote([node('a'), node('other-device')]);
+    final remote = FakeRemote([node('a'), node('other-device')]);
     final repo = wrapper(remote);
     final updates = <List<PriorityNode>>[];
     repo.serverUpdates.listen(updates.add);
 
+    final gate = Completer<void>();
     Future<void>? write;
-    store.afterCommit = () => write = repo.saveNode(node('mine'));
+    store.afterCommit = () {
+      store.writeGate = gate;
+      write = repo.saveNode(node('mine'));
+    };
     await repo.getAllNodes();
     await repo.pendingRefresh;
-    remote.writeGate.complete();
+    gate.complete();
     await write;
     await settle();
     await repo.pendingRefresh;
@@ -197,35 +234,4 @@ void main() {
     expect(updates.map(ids).last, {'a', 'other-device', 'mine', 'third'});
     expect(updates, hasLength(2));
   });
-}
-
-class _GatedWriteRemote extends FakeRemote {
-  final Completer<void> writeGate = Completer<void>();
-
-  _GatedWriteRemote(super.initial);
-
-  @override
-  Future<void> saveNode(PriorityNode node) async {
-    await writeGate.future;
-    await super.saveNode(node);
-  }
-}
-
-class _AfterCommitStore extends NodeCacheStore {
-  void Function()? afterCommit;
-
-  _AfterCommitStore(super.db);
-
-  @override
-  Future<bool> replaceAll(
-    String userId,
-    List<PriorityNode> nodes, {
-    bool Function()? onlyIf,
-  }) async {
-    final changed = await super.replaceAll(userId, nodes, onlyIf: onlyIf);
-    final hook = afterCommit;
-    afterCommit = null;
-    hook?.call();
-    return changed;
-  }
 }

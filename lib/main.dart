@@ -1,13 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:sembast/sembast.dart' show Database;
 import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'app.dart';
 import 'config/env.dart';
 import 'data/local/cache_database.dart';
-import 'data/local/node_cache_store.dart';
 import 'data/repositories/in_memory_priority_node_repository.dart';
 import 'data/repositories/local_priority_node_repository.dart';
 import 'data/repositories/shared_preferences_activity_filter_repository.dart';
@@ -52,11 +52,12 @@ Future<void> _runApp() async {
   final client = Supabase.instance.client;
   final authService = AuthService(client);
 
-  // This device's copy of the tree, so the app opens without network. A cache
-  // that cannot be opened costs only that: the app still runs online.
-  NodeCacheStore? nodeCache;
+  // This device's copy of the tree and the outbox of unsent writes, so the
+  // app opens and edits without network. A database that cannot be opened
+  // costs only that: the app still runs online.
+  Database? localDatabase;
   try {
-    nodeCache = NodeCacheStore(await openCacheDatabase());
+    localDatabase = await openCacheDatabase();
   } catch (e, stackTrace) {
     await Sentry.captureException(e, stackTrace: stackTrace);
   }
@@ -84,6 +85,6 @@ Future<void> _runApp() async {
     priorityFilterCache: SharedPreferencesPriorityFilterRepository(),
     // Which kinds of event History hides is a per-device view preference.
     activityFilterRepository: SharedPreferencesActivityFilterRepository(),
-    nodeCache: nodeCache,
+    localDatabase: localDatabase,
   ));
 }

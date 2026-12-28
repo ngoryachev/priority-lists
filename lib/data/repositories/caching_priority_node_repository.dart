@@ -2,12 +2,17 @@ import 'dart:async';
 import 'dart:developer' as developer;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:sembast/sembast.dart' show Transaction;
 
 import '../../domain/models/priority_node.dart';
 import '../../domain/repositories/priority_node_repository.dart';
 import '../local/node_cache_store.dart';
+import '../local/outbox_store.dart';
+import '../services/network_errors.dart';
+import '../services/sync_service.dart';
 
-/// The server's tree, read through this device's copy of it.
+/// The server's tree, read through this device's copy of it, with this
+/// device's writes applied locally first and sent through the outbox.
 ///
 /// - Reads answer from the cache whenever it has data and refresh it from
 ///   [remote] in the background; the fresh list replaces the cached tree
@@ -15,15 +20,20 @@ import '../local/node_cache_store.dart';
 ///   cache a read waits for the server, and a server failure is rethrown,
 ///   never turned into an empty list: an "empty" tree would make the caller
 ///   create a new root.
-/// - Writes go to the server exactly as before. Only once the server accepted
-///   one is it mirrored into the cache (write-through); a rejected write is
-///   rethrown with the cache untouched. Nothing is queued.
+/// - Before a server tree replaces the cache or is pushed, the operations
+///   still waiting in [sync]'s outbox are laid over it ([applyPending]), so a
+///   refresh never takes back an edit the server has not received yet.
+/// - Writes go to the cache and the durable outbox in one transaction, and
+///   return; [sync] sends them to the server in the background. Only a
+///   failure of the local database fails a write, and then neither changed.
+/// - Every refresh tells [sync] whether the server was reachable.
 /// - Everything is scoped to [userId], fixed at construction: the wrapper
 ///   never reads or writes another user's cache.
 class CachingPriorityNodeRepository implements PriorityNodeRepository {
   final PriorityNodeRepository remote;
   final NodeCacheStore store;
   final String userId;
+  final SyncService sync;
 
   // Synchronous on purpose: the list reaches the listener inside the same
   // call that checked no write overlapped the read, so no edit can slip in
@@ -53,6 +63,7 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
     required this.remote,
     required this.store,
     required this.userId,
+    required this.sync,
   });
 
   /// Fresh server trees that differ from what the cache held, pushed after a
@@ -76,9 +87,18 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
 
     final startSeq = _writeSeq;
     final quiet = _writesInFlight == 0;
+    final before = await _pendingOps();
     // An empty cache has nothing to fall back on: the server's error is the
     // answer, never an empty list.
-    final fresh = await remote.getAllNodes();
+    final List<PriorityNode> server;
+    try {
+      server = await remote.getAllNodes();
+    } catch (e) {
+      if (isNetworkError(e)) sync.reportRefresh(reachable: false);
+      rethrow;
+    }
+    sync.reportRefresh(reachable: true);
+    final fresh = await _overlay(server, before);
     if (quiet) {
       await _safely(() => store.replaceAll(
             userId,
@@ -91,21 +111,26 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
 
   @override
   Future<void> saveNode(PriorityNode node) => _write(
-        () => remote.saveNode(node),
-        () => store.putAll(userId, [node]),
+        (txn) => store.putAllIn(txn, userId, [node]),
+        SaveNodeOp(node),
       );
 
   @override
   Future<void> saveNodes(List<PriorityNode> nodes) => _write(
-        () => remote.saveNodes(nodes),
-        () => store.putAll(userId, nodes),
+        (txn) => store.putAllIn(txn, userId, nodes),
+        SaveNodesOp(nodes),
       );
 
   @override
   Future<void> deleteNode(String id) => _write(
-        () => remote.deleteNode(id),
-        () => store.deleteSubtree(userId, id),
+        (txn) => store.deleteSubtreeIn(txn, userId, id),
+        DeleteNodeOp(id),
       );
+
+  /// Starts a background refresh unless one is already running. Used as the
+  /// sync service's reachability probe while it is offline with nothing to
+  /// send.
+  void refreshInBackground() => _startBackgroundRefresh();
 
   /// Stops pushing updates. A refresh still in flight finishes silently.
   Future<void> close() async {
@@ -114,17 +139,16 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
   }
 
   Future<void> _write(
-    Future<void> Function() server,
-    Future<void> Function() mirror,
+    Future<void> Function(Transaction txn) local,
+    OutboxOp op,
   ) async {
     _writeSeq++;
     _writesInFlight++;
     try {
-      // A failure propagates as it always has, before the cache is touched.
-      await server();
-      // The server's state is what counts; a cache that failed to follow is
-      // corrected by the next successful read.
-      await _safely(mirror);
+      // The cache and the outbox in one transaction: the edit is on screen
+      // and survives a restart, and it is queued for the server, or neither.
+      // [store] and the outbox share one database.
+      await sync.enqueue(op, alongWith: local);
     } finally {
       _writesInFlight--;
       _writeSeq++;
@@ -157,7 +181,22 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
     if (_writesInFlight > 0) return;
     final startSeq = _writeSeq;
     try {
-      final fresh = await remote.getAllNodes();
+      // Taken before the read: an operation the outbox sends while the read
+      // is in flight may or may not be in the answer, so it is laid over it
+      // all the same.
+      final before = await _pendingOps();
+      final List<PriorityNode> server;
+      try {
+        server = await remote.getAllNodes();
+      } catch (e) {
+        if (isNetworkError(e) && !_closed) {
+          sync.reportRefresh(reachable: false);
+        }
+        rethrow;
+      }
+      if (_closed) return;
+      sync.reportRefresh(reachable: true);
+      final fresh = await _overlay(server, before);
       if (_closed) return;
       if (!_untouchedSince(startSeq)) {
         // Cut short before the commit: if the UI was already behind, try
@@ -193,6 +232,34 @@ class CachingPriorityNodeRepository implements PriorityNodeRepository {
         level: 500,
       );
     }
+  }
+
+  Future<List<OutboxEntry>> _pendingOps() async {
+    try {
+      return await sync.pending();
+    } catch (e) {
+      developer.log(
+        'Outbox read failed: $e',
+        name: 'CachingPriorityNodeRepository',
+        level: 900,
+      );
+      return const [];
+    }
+  }
+
+  /// [server] with the operations still queued laid over it: those taken
+  /// before the read ([before]) and those queued now, oldest first.
+  Future<List<PriorityNode>> _overlay(
+    List<PriorityNode> server,
+    List<OutboxEntry> before,
+  ) async {
+    final byKey = <int, OutboxOp>{
+      for (final entry in before) entry.key: entry.op,
+      for (final entry in await _pendingOps()) entry.key: entry.op,
+    };
+    if (byKey.isEmpty) return server;
+    final keys = byKey.keys.toList()..sort();
+    return applyPending(server, [for (final key in keys) byKey[key]!]);
   }
 
   bool _untouchedSince(int startSeq) =>

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:priority_lists/data/local/node_cache_store.dart';
 import 'package:priority_lists/data/repositories/caching_priority_node_repository.dart';
+import 'package:priority_lists/data/services/sync_service.dart';
 import 'package:priority_lists/domain/models/priority_node.dart';
 import 'package:sembast/sembast_memory.dart';
 
@@ -11,12 +11,13 @@ import '../../support/node_cache_fakes.dart';
 /// inside the transaction.
 void main() {
   late Database db;
-  late _HookedStore store;
+  late HookedNodeCacheStore store;
+  late SyncService sync;
   var dbCount = 0;
 
   setUp(() async {
     db = await databaseFactoryMemory.openDatabase('rearm_${dbCount++}.db');
-    store = _HookedStore(db);
+    store = HookedNodeCacheStore(db);
     await store.replaceAll('alice', [node('a')]);
   });
 
@@ -31,12 +32,17 @@ void main() {
   }
 
   CachingPriorityNodeRepository wrapper(FakeRemote remote) {
+    sync = fakeSync(db, remote: remote);
     final repo = CachingPriorityNodeRepository(
       remote: remote,
       store: store,
       userId: 'alice',
+      sync: sync,
     );
-    addTearDown(repo.close);
+    addTearDown(() async {
+      sync.dispose();
+      await repo.close();
+    });
     return repo;
   }
 
@@ -120,32 +126,4 @@ void main() {
     expect(updates, isEmpty);
     expect(ids(await store.load('alice')), {'a', 'mine'});
   });
-}
-
-class _HookedStore extends NodeCacheStore {
-  void Function()? afterCommit;
-  void Function()? beforeReplace;
-  int aborted = 0;
-
-  _HookedStore(super.db);
-
-  @override
-  Future<bool> replaceAll(
-    String userId,
-    List<PriorityNode> nodes, {
-    bool Function()? onlyIf,
-  }) async {
-    final before = beforeReplace;
-    beforeReplace = null;
-    before?.call();
-    final changed = await super.replaceAll(userId, nodes, onlyIf: () {
-      final ok = onlyIf == null || onlyIf();
-      if (!ok) aborted++;
-      return ok;
-    });
-    final hook = afterCommit;
-    afterCommit = null;
-    hook?.call();
-    return changed;
-  }
 }
