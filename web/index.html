@@ -58,16 +58,25 @@
             worker.postMessage({ type: 'SKIP_WAITING' });
           }
         };
+        var tracked = null;
+        var track = function (reg, worker) {
+          // Promote an installing worker once it reaches `installed`.
+          if (!worker || worker === tracked) return;
+          tracked = worker;
+          if (worker.state === 'installed') return promote(reg, worker);
+          worker.addEventListener('statechange', function () {
+            if (worker.state === 'installed') promote(reg, worker);
+          });
+        };
         window.addEventListener('load', function () {
           sw.register('sw.js', { scope: './', updateViaCache: 'none' })
             .then(function (reg) {
               promote(reg, reg.waiting);
+              // The browser's own navigation update check may already be
+              // installing the new version (updatefound fired before this).
+              track(reg, reg.installing);
               reg.addEventListener('updatefound', function () {
-                var worker = reg.installing;
-                if (!worker) return;
-                worker.addEventListener('statechange', function () {
-                  if (worker.state === 'installed') promote(reg, worker);
-                });
+                track(reg, reg.installing);
               });
             })
             .catch(function (error) {

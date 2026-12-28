@@ -156,7 +156,8 @@ async function handleAsset(request, url) {
     STATIC_EXTENSIONS.test(url.pathname) &&
     !isHtml(response)
   ) {
-    await cache.put(request, response.clone());
+    // Best effort: a failed write (e.g. quota) must not fail the response.
+    await cache.put(request, response.clone()).catch(() => {});
   }
   return response;
 }

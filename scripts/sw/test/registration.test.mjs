@@ -1,5 +1,5 @@
 // Tests for the service worker registration in web/index.html and for
-// web/manifest.json. Run: node --test scripts/sw/test/
+// web/manifest.json. Run: node --test scripts/sw/test/*.test.mjs
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -170,6 +170,40 @@ describe('index.html registration', () => {
     win.emit('load');
     await flush();
     assert.deepEqual(plain(reg.waiting.messages), [{ type: 'SKIP_WAITING' }]);
+  });
+
+  test('update already installing when register() resolves is promoted once installed', async () => {
+    const sw = new FakeTarget();
+    sw.controller = fakeWorker('activated');
+    const reg = new FakeTarget();
+    reg.active = sw.controller;
+    reg.waiting = null;
+    const worker = fakeWorker('installing');
+    reg.installing = worker; // updatefound already fired before the page listened
+    const { win, reloads } = run({ serviceWorker: sw, registerResult: Promise.resolve(reg) });
+    win.emit('load');
+    await flush();
+    assert.deepEqual(worker.messages, [], 'not before installed');
+    // A late updatefound for the same worker must not add a second listener.
+    reg.emit('updatefound');
+    worker.state = 'installed';
+    worker.emit('statechange');
+    assert.deepEqual(plain(worker.messages), [{ type: 'SKIP_WAITING' }]);
+    sw.emit('controllerchange');
+    assert.equal(reloads(), 1);
+  });
+
+  test('worker already installed (still in reg.installing) at resolve is promoted', async () => {
+    const sw = new FakeTarget();
+    sw.controller = fakeWorker('activated');
+    const reg = new FakeTarget();
+    reg.active = sw.controller;
+    reg.waiting = null;
+    reg.installing = fakeWorker('installed');
+    const { win } = run({ serviceWorker: sw, registerResult: Promise.resolve(reg) });
+    win.emit('load');
+    await flush();
+    assert.deepEqual(plain(reg.installing.messages), [{ type: 'SKIP_WAITING' }]);
   });
 });
 

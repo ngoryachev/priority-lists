@@ -1,6 +1,6 @@
 // Behaviour tests for web/sw.js (stamped by scripts/stamp_sw.mjs) and the
 // legacy cleanup worker, run in a fake ServiceWorkerGlobalScope.
-// Run: node --test scripts/sw/test/
+// Run: node --test scripts/sw/test/*.test.mjs
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';

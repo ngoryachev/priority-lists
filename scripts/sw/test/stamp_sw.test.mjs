@@ -1,4 +1,4 @@
-// Tests for scripts/stamp_sw.mjs. Run: node --test scripts/sw/test/
+// Tests for scripts/stamp_sw.mjs. Run: node --test scripts/sw/test/*.test.mjs
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
