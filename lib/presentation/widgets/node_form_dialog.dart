@@ -67,6 +67,12 @@ class _NodeFormDialogState extends State<NodeFormDialog> {
   ColorPreset? _selectedColor;
   final _formKey = GlobalKey<FormState>();
 
+  /// The description starts as a one-row placeholder so that on a phone the
+  /// priority picker below it stays on screen. One tap opens the full field;
+  /// it does not collapse again.
+  bool _descriptionExpanded = false;
+  final FocusNode _descriptionFocus = FocusNode();
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +87,7 @@ class _NodeFormDialogState extends State<NodeFormDialog> {
   void dispose() {
     _titleController.dispose();
     _descriptionController.dispose();
+    _descriptionFocus.dispose();
     super.dispose();
   }
 
@@ -119,15 +126,8 @@ class _NodeFormDialogState extends State<NodeFormDialog> {
                   return null;
                 },
               ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _descriptionController,
-                decoration: const InputDecoration(
-                  labelText: 'Description (optional)',
-                  border: OutlineInputBorder(),
-                ),
-                maxLines: 3,
-              ),
+              const SizedBox(height: 4),
+              _buildDescription(context),
               if (widget.showPriority) ...[
                 const SizedBox(height: 16),
                 const Text('Priority'),
@@ -182,6 +182,61 @@ class _NodeFormDialogState extends State<NodeFormDialog> {
         ),
       ],
     );
+  }
+
+  Widget _buildDescription(BuildContext context) {
+    if (_descriptionExpanded) {
+      return TextFormField(
+        key: const Key('description-field'),
+        controller: _descriptionController,
+        focusNode: _descriptionFocus,
+        decoration: const InputDecoration(
+          labelText: 'Description (optional)',
+          border: OutlineInputBorder(),
+        ),
+        maxLines: 3,
+      );
+    }
+
+    final theme = Theme.of(context);
+    final initial = (widget.initialDescription ?? '').trim();
+    final hasDescription = initial.isNotEmpty;
+    final label = hasDescription
+        ? initial.split('\n').first.trim()
+        : 'Add description';
+    return InkWell(
+      key: const Key('description-collapsed'),
+      onTap: _expandDescription,
+      borderRadius: BorderRadius.circular(4),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(
+          children: [
+            Icon(Icons.notes, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: hasDescription
+                    ? theme.textTheme.bodyLarge
+                    : theme.textTheme.bodyLarge?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _expandDescription() {
+    setState(() => _descriptionExpanded = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _descriptionFocus.requestFocus();
+    });
   }
 
   Future<void> _pickColor() async {
